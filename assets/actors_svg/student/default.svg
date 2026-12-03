@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <circle cx="128" cy="132" r="108" fill="#0e3a30" stroke="#34d399" stroke-width="6"/>
+  <rect x="72" y="148" width="112" height="80" rx="28" fill="#334155" stroke="#34d399" stroke-width="4"/>
+  <rect x="96" y="146" width="64" height="18" rx="8" fill="#34d399"/>
+  <rect x="114" y="124" width="28" height="26" rx="8" fill="#ebbc94"/>
+  <circle cx="128" cy="94" r="45" fill="#ebbc94"/>
+  <path d="M81,88 C84,48 172,48 175,88" fill="none" stroke="#34d399" stroke-width="10" stroke-linecap="round"/>
+  <g id="eyes_open">
+    <circle cx="110" cy="92" r="7" fill="#182030"/>
+    <circle cx="146" cy="92" r="7" fill="#182030"/>
+    <circle cx="108" cy="90" r="2.2" fill="#ffffff"/>
+    <circle cx="144" cy="90" r="2.2" fill="#ffffff"/>
+  </g>
+  <g id="eyes_blink">
+    <line x1="102" y1="92" x2="118" y2="92" stroke="#182030" stroke-width="3.5" stroke-linecap="round"/>
+    <line x1="138" y1="92" x2="154" y2="92" stroke="#182030" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
+  <g id="mouth_0">
+    <path d="M114,114 Q128,125 142,114" fill="none" stroke="#8e3034" stroke-width="4" stroke-linecap="round"/>
+  </g>
+  <g id="mouth_1">
+    <ellipse cx="128" cy="116" rx="11" ry="7" fill="#8e3034"/>
+  </g>
+  <g id="mouth_2">
+    <path d="M112,112 Q128,136 144,112 Z" fill="#8e3034"/>
+  </g>
+</svg>

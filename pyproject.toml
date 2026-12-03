@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-video-production-engine"
+version = "0.2.0"
+description = "Modular open-source automated video production engine"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "streamlit>=1.38.0",
+    "openai>=1.40.0",
+    "pydantic>=2.7.0",
+    "numpy>=1.26.0",
+    "opencv-python-headless>=4.10.0",
+    "resvg-py>=0.2.4",
+    "pymupdf>=1.24.0",
+    "pytesseract>=0.3.10",
+    "edge-tts>=6.1.12",
+    "pillow>=10.4.0",
+    "arabic-reshaper>=3.0.0",
+    "python-bidi>=0.4.2",
+    "ddgs>=6.0.0",
+    "requests>=2.32.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+]
+offline-tts = [
+    "piper-tts>=1.2.0",
+    "kokoro-onnx>=0.4.0",
+]
+manim = [
+    "manim>=0.18.0",
+]
+api = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501"]

@@ -1,0 +1,13 @@
+services:
+  ai-course-studio:
+    build: .
+    container_name: pro_ai_course_studio
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./output_courses:/app/output_courses
+      - ./fonts:/app/fonts
+    environment:
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_MODEL=${GROQ_MODEL:-}
+    restart: unless-stopped

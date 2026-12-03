@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <circle cx="128" cy="132" r="108" fill="#162848" stroke="#38bdf8" stroke-width="6"/>
+  <line x1="128" y1="30" x2="128" y2="54" stroke="#cbd5e1" stroke-width="5"/>
+  <circle cx="128" cy="28" r="8" fill="#38bdf8"/>
+  <rect x="70" y="148" width="116" height="80" rx="28" fill="#2a384c" stroke="#38bdf8" stroke-width="4"/>
+  <circle cx="128" cy="188" r="16" fill="#38bdf8"/>
+  <rect x="74" y="54" width="108" height="84" rx="22" fill="#d6e0ec" stroke="#64748b" stroke-width="4"/>
+  <rect x="86" y="66" width="84" height="58" rx="14" fill="#0f172a"/>
+  <g id="eyes_open">
+    <circle cx="108" cy="88" r="8" fill="#38bdf8"/>
+    <circle cx="148" cy="88" r="8" fill="#38bdf8"/>
+    <circle cx="106" cy="86" r="2.5" fill="#ffffff"/>
+    <circle cx="146" cy="86" r="2.5" fill="#ffffff"/>
+  </g>
+  <g id="eyes_blink">
+    <line x1="99" y1="88" x2="117" y2="88" stroke="#38bdf8" stroke-width="4" stroke-linecap="round"/>
+    <line x1="139" y1="88" x2="157" y2="88" stroke="#38bdf8" stroke-width="4" stroke-linecap="round"/>
+  </g>
+  <g id="mouth_0">
+    <path d="M112,108 Q128,116 144,108" fill="none" stroke="#38bdf8" stroke-width="4" stroke-linecap="round"/>
+  </g>
+  <g id="mouth_1">
+    <ellipse cx="128" cy="109" rx="12" ry="6" fill="#38bdf8"/>
+  </g>
+  <g id="mouth_2">
+    <rect x="110" y="102" width="36" height="14" rx="6" fill="#38bdf8"/>
+  </g>
+</svg>

@@ -1,0 +1,14 @@
+streamlit>=1.38.0
+openai>=1.40.0
+pydantic>=2.7.0
+numpy>=1.26.0
+opencv-python-headless>=4.10.0
+resvg-py>=0.2.4
+pymupdf>=1.24.0
+pytesseract>=0.3.10
+edge-tts>=6.1.12
+pillow>=10.4.0
+arabic-reshaper>=3.0.0
+python-bidi>=0.4.2
+ddgs
+requests>=2.32.0

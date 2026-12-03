@@ -1,0 +1,869 @@
+"""Multi-layout slide compositor supporting Course, Cartoon, Cinema, Tips, and Shorts."""
+
+from functools import lru_cache
+import json
+import os
+
+from PIL import Image, ImageDraw
+
+from schemas.plan import CONTENT_MODES
+from visuals.actors_rig import CHAR_LABELS_AR, CHAR_LABELS_EN, CHARACTER_PROFILES, paste_character
+from visuals.backgrounds import render_themed_background, resolve_background_theme
+from visuals.diagrams import render_diagram_image
+from visuals.image_fetcher import prepare_cinema_backdrop, prepare_framed_image
+from visuals.text_bidi import (
+    draw_centered_text,
+    draw_text_aligned,
+    get_fonts,
+    is_arabic,
+    measure_text,
+    wrap_text_by_width,
+)
+
+SLIDE_PALETTES = [
+    {
+        "bg_top": (11, 18, 36),
+        "bg_bot": (19, 32, 62),
+        "card_bg": (16, 27, 52),
+        "card_border": (35, 52, 86),
+        "accent": (56, 189, 248),
+        "accent_soft": (14, 48, 78),
+        "tip_bg": (12, 38, 60),
+        "tip_text": (186, 230, 253),
+    },
+    {
+        "bg_top": (10, 24, 30),
+        "bg_bot": (16, 40, 48),
+        "card_bg": (14, 32, 40),
+        "card_border": (28, 64, 72),
+        "accent": (52, 211, 153),
+        "accent_soft": (14, 58, 48),
+        "tip_bg": (12, 46, 42),
+        "tip_text": (167, 243, 208),
+    },
+    {
+        "bg_top": (18, 16, 38),
+        "bg_bot": (30, 24, 62),
+        "card_bg": (24, 20, 50),
+        "card_border": (52, 44, 96),
+        "accent": (167, 139, 250),
+        "accent_soft": (44, 32, 84),
+        "tip_bg": (34, 24, 68),
+        "tip_text": (221, 214, 254),
+    },
+    {
+        "bg_top": (24, 18, 14),
+        "bg_bot": (38, 28, 22),
+        "card_bg": (32, 24, 18),
+        "card_border": (74, 54, 36),
+        "accent": (251, 191, 36),
+        "accent_soft": (68, 48, 18),
+        "tip_bg": (50, 36, 16),
+        "tip_text": (253, 230, 138),
+    },
+    {
+        "bg_top": (26, 14, 26),
+        "bg_bot": (42, 20, 42),
+        "card_bg": (34, 18, 36),
+        "card_border": (76, 38, 70),
+        "accent": (251, 113, 133),
+        "accent_soft": (72, 26, 44),
+        "tip_bg": (54, 20, 36),
+        "tip_text": (254, 205, 211),
+    },
+]
+
+
+@lru_cache(maxsize=16)
+def _create_gradient_bg_base(W, H, top_rgb, bot_rgb, accent_rgb, is_cartoon=False):
+  """Build and cache gradient canvas with subtle studio grid or playful cartoon shapes."""
+  grad = Image.new("RGB", (1, H))
+  grad.putdata([
+      (
+          int(top_rgb[0] + (bot_rgb[0] - top_rgb[0]) * y / max(H - 1, 1)),
+          int(top_rgb[1] + (bot_rgb[1] - top_rgb[1]) * y / max(H - 1, 1)),
+          int(top_rgb[2] + (bot_rgb[2] - top_rgb[2]) * y / max(H - 1, 1)),
+      )
+      for y in range(H)
+  ])
+  resample_bilinear = getattr(Image, "Resampling", Image).BILINEAR
+  img = grad.resize((W, H), resample_bilinear)
+  draw = ImageDraw.Draw(img)
+  glow_c = (
+      (top_rgb[0] + accent_rgb[0]) // 5,
+      (top_rgb[1] + accent_rgb[1]) // 5,
+      (top_rgb[2] + accent_rgb[2]) // 5,
+  )
+  dot_c = (
+      (top_rgb[0] + accent_rgb[0]) // 7 + 8,
+      (top_rgb[1] + accent_rgb[1]) // 7 + 8,
+      (top_rgb[2] + accent_rgb[2]) // 7 + 8,
+  )
+  if is_cartoon:
+    for sx, sy, sr in ((90, 95, 18), (W - 110, 140, 24), (W // 2, 70, 12), (140, H - 110, 22), (W - 95, H - 120, 16)):
+      draw.ellipse([(sx - sr, sy - sr), (sx + sr, sy + sr)], outline=glow_c, width=2)
+    draw.ellipse([(W - 260, -140), (W + 140, 260)], outline=glow_c, width=3)
+    draw.ellipse([(-140, H - 260), (220, H + 100)], outline=glow_c, width=3)
+  else:
+    for gx in range(48, W - 24, 56):
+      for gy in range(60, H - 56, 56):
+        draw.ellipse([(gx - 1, gy - 1), (gx + 1, gy + 1)], fill=dot_c)
+    draw.ellipse([(W - 220, -120), (W + 120, 220)], outline=glow_c, width=2)
+    draw.ellipse([(-140, H - 220), (180, H + 100)], outline=glow_c, width=2)
+  return img
+
+
+def _create_gradient_slide(W, H, top_rgb, bot_rgb, accent_rgb, is_cartoon=False, theme_name=None):
+  resolved_theme = theme_name or ("storybook" if is_cartoon else "studio")
+  img = render_themed_background(W, H, top_rgb, bot_rgb, accent_rgb, theme_name=resolved_theme).copy()
+  return img, ImageDraw.Draw(img)
+
+
+def draw_cartoon_mascot(draw, cx, cy, r, accent_rgb, soft_rgb, mood=0, img=None, char_type="hero", pose=0):
+  moods = ("happy", "explaining", "excited", "thinking", "pointing")
+  mood_name = mood if isinstance(mood, str) else moods[int(mood) % len(moods)]
+  if img is not None:
+    paste_character(img, cx, cy, max(48, int(r * 2.2)), char_type, mood_name, accent_rgb, soft_rgb, pose=pose)
+    return
+  draw.ellipse([(cx - r - 4, cy - r - 4), (cx + r + 4, cy + r + 4)], fill=soft_rgb, outline=accent_rgb, width=3)
+  face_r = int(r * 0.72)
+  draw.ellipse([(cx - face_r, cy - face_r), (cx + face_r, cy + face_r)], fill=accent_rgb)
+
+
+def resolve_slide_character(character, mode_key, slide_idx):
+  if character == "none":
+    return "none"
+  if character in CHARACTER_PROFILES:
+    return character
+  defaults = {
+      "cartoon": "hero",
+      "cinema": "none",
+      "educational": "teacher",
+      "course": "teacher" if slide_idx % 2 == 1 else "robot",
+      "tips": "robot",
+      "shorts": "hero",
+  }
+  return defaults.get(mode_key, "teacher")
+
+
+def _resolve_active_mood(base_mood, visible_bullets, show_tip, has_tip):
+  if show_tip and has_tip:
+    return "happy"
+  if visible_bullets == 1:
+    return "pointing"
+  if visible_bullets == 2:
+    return base_mood if base_mood in ("thinking", "explaining", "excited") else "explaining"
+  return base_mood or "explaining"
+
+
+def draw_intro_outro_slide(
+    course_title,
+    lesson_title,
+    lesson_num,
+    total_lessons,
+    out_img,
+    mode="intro",
+    is_ar=None,
+    canvas_size=(1280, 720),
+    content_mode="كورس احترافي (Course)",
+    enable_characters=True,
+    stage="full",
+):
+  W, H = canvas_size
+  is_vertical = H > W
+  mode_cfg = CONTENT_MODES.get(content_mode, CONTENT_MODES["كورس احترافي (Course)"])
+  mode_key = mode_cfg["key"]
+  is_cartoon = mode_key == "cartoon"
+  is_cinema = mode_key == "cinema"
+  pal = SLIDE_PALETTES[(max(1, lesson_num) - 1) % len(SLIDE_PALETTES)]
+  img, draw = _create_gradient_slide(
+      W, H, pal["bg_top"], pal["bg_bot"], pal["accent"], is_cartoon=is_cartoon
+  )
+
+  if is_cinema and not is_vertical:
+    bar_h = 68
+    draw.rectangle([(0, 0), (W, bar_h)], fill=(4, 6, 12))
+    draw.rectangle([(0, H - bar_h), (W, H)], fill=(4, 6, 12))
+    draw.line([(0, bar_h), (W, bar_h)], fill=pal["accent"], width=1)
+    draw.line([(0, H - bar_h), (W, H - bar_h)], fill=pal["accent"], width=1)
+  else:
+    pad = 28 if is_vertical else 34
+    draw.rounded_rectangle([(pad, pad), (W - pad, H - pad)], radius=24, outline=pal["accent"], width=3)
+    draw.rounded_rectangle([(pad + 14, pad + 14), (W - pad - 14, H - pad - 14)], radius=18, outline=pal["card_border"], width=1)
+
+  t_font, b_font, m_font = get_fonts(
+      title_size=42 if is_vertical else 44,
+      body_size=28 if is_vertical else 30,
+      meta_size=22,
+  )
+  ar = is_arabic(lesson_title) if is_ar is None else is_ar
+  clean_course_title = course_title.replace("_", " ").strip()
+  title_lines = wrap_text_by_width(
+      draw, lesson_title, t_font, W - (110 if is_vertical else 200), rtl=ar
+  )[: (3 if is_vertical else 2)]
+
+  intro_char = resolve_slide_character("auto", mode_key, lesson_num) if enable_characters else "none"
+  show_actor = intro_char != "none"
+  if show_actor:
+    paste_character(
+        img,
+        W // 2,
+        int(H * (0.20 if is_vertical else 0.18)),
+        118 if is_vertical else 128,
+        intro_char,
+        "excited" if stage == "enter" else "happy",
+        pal["accent"],
+        pal["accent_soft"],
+        pose=2 if stage == "enter" else 1,
+    )
+
+  if mode == "intro":
+    mode_lbl = mode_cfg["badge_ar"] if ar else mode_cfg["badge_en"]
+    badge = (
+        f"{mode_lbl}  •  {lesson_num} من {total_lessons}"
+        if ar
+        else f"{mode_lbl}  •  {lesson_num} of {total_lessons}"
+    )
+    badge_y = int(H * (0.31 if is_vertical else (0.32 if show_actor else 0.22)))
+    _, _, bw, bh, _, by0 = measure_text(draw, badge, m_font, rtl=ar)
+    pill_h = bh + 18
+    draw.rounded_rectangle(
+        [(W // 2 - bw // 2 - 28, badge_y), (W // 2 + bw // 2 + 28, badge_y + pill_h)],
+        radius=18,
+        fill=pal["accent_soft"],
+        outline=pal["accent"],
+        width=2,
+    )
+    draw_text_aligned(
+        draw,
+        W / 2,
+        badge_y + (pill_h - bh) / 2 - by0,
+        badge,
+        m_font,
+        pal["tip_text"],
+        align="center",
+        rtl=ar,
+    )
+    if stage != "enter":
+      course_y = badge_y + pill_h + 26
+      course_lines = wrap_text_by_width(draw, clean_course_title, b_font, W - 120, rtl=is_arabic(clean_course_title))[:2]
+      for cl in course_lines:
+        draw_centered_text(draw, cl, course_y, b_font, (186, 198, 214), W)
+        course_y += 42
+      line_y = course_y + 12
+      draw.line([(W // 2 - 130, line_y), (W // 2 + 130, line_y)], fill=pal["accent"], width=3)
+      ty = line_y + 26
+      for line in title_lines:
+        draw_centered_text(draw, line, ty, t_font, pal["accent"], W, rtl=ar)
+        ty += 58
+  else:
+    end_title = "نهاية الفيديو — أحسنت المتابعة!" if ar else "Video Complete — Great Job!"
+    next_msg = "انتقل إلى الفيديو التالي لاستكمال السلسلة" if ar else "Proceed to the next video to continue the playlist"
+    base_y = int(H * (0.36 if is_vertical else (0.35 if show_actor else 0.34)))
+    for el in wrap_text_by_width(draw, end_title, t_font, W - 120, rtl=ar)[:2]:
+      draw_centered_text(draw, el, base_y, t_font, pal["accent"], W, rtl=ar)
+      base_y += 58
+    if stage != "enter":
+      draw.line([(W // 2 - 140, base_y + 12), (W // 2 + 140, base_y + 12)], fill=pal["accent"], width=3)
+      msg_y = base_y + 38
+      for ml in wrap_text_by_width(draw, next_msg, b_font, W - 120, rtl=ar)[:2]:
+        draw_centered_text(draw, ml, msg_y, b_font, (226, 232, 240), W, rtl=ar)
+        msg_y += 44
+      draw_centered_text(draw, clean_course_title, msg_y + 32, m_font, (148, 163, 184), W)
+
+  img.save(out_img)
+
+
+def _fit_bullets_font_and_step(draw, bullets, max_text_w, avail_h, ar, is_vertical, default_font, default_step):
+  """Shrink body font dynamically when bullets would otherwise overflow the card."""
+  base_sz = 25 if is_vertical else 24
+  for delta, step_delta in ((0, 0), (-3, -4), (-5, -7)):
+    if delta == 0:
+      fnt, step = default_font, default_step
+    else:
+      _, fnt, _ = get_fonts(title_size=34, body_size=max(16, base_sz + delta), meta_size=18)
+      step = max(24, default_step + step_delta)
+    est_h = 24
+    for b in bullets:
+      lines = wrap_text_by_width(draw, b, fnt, max_text_w, rtl=is_arabic(b) or ar)
+      est_h += max(42, len(lines) * step + 12) + 14
+    if est_h <= avail_h:
+      return fnt, step
+  return fnt, step
+
+
+def _render_cards_or_steps(
+    draw,
+    bullets,
+    shown_count,
+    visible_bullets,
+    show_tip,
+    has_tip,
+    card_box,
+    pal,
+    b_font,
+    m_font,
+    ar,
+    is_vertical,
+    as_steps=False,
+):
+  card_left, card_top, card_right, card_bottom = card_box
+  y = card_top + (24 if is_vertical else 20)
+  line_step = 38 if is_vertical else 34
+  max_text_w = (card_right - card_left) - (94 if is_vertical else 112)
+  b_font, line_step = _fit_bullets_font_and_step(
+      draw, bullets[:shown_count], max_text_w, card_bottom - card_top - 10, ar, is_vertical, b_font, line_step
+  )
+  badge_centers = []
+
+  for b_idx, bullet in enumerate(bullets[:shown_count]):
+    if y > card_bottom - 48:
+      break
+    is_active = (visible_bullets is not None) and (b_idx == shown_count - 1) and (not show_tip or not has_tip)
+    line_ar = is_arabic(bullet) or ar
+    lines = wrap_text_by_width(draw, bullet, b_font, max_text_w, rtl=line_ar)
+    row_h = max(46, len(lines) * line_step + 12)
+    if y + row_h > card_bottom - 10:
+      break
+
+    if is_active or as_steps:
+      row_fill = pal["accent_soft"] if is_active else (pal["bg_top"][0] + 6, pal["bg_top"][1] + 8, pal["bg_top"][2] + 12)
+      row_outline = pal["accent"] if is_active else pal["card_border"]
+      draw.rounded_rectangle(
+          [(card_left + 16, y - 4), (card_right - 16, y + row_h - 4)],
+          radius=12,
+          fill=row_fill,
+          outline=row_outline,
+          width=2 if is_active else 1,
+      )
+
+    num_str = str(b_idx + 1)
+    num_x = (card_right - 50) if line_ar else (card_left + 22)
+    badge_centers.append((num_x + 14, y + 3, y + 31))
+    draw.rounded_rectangle(
+        [(num_x, y + 3), (num_x + 28, y + 31)],
+        radius=14 if as_steps else 8,
+        fill=pal["accent"] if is_active else pal["accent_soft"],
+        outline=pal["accent"],
+        width=1,
+    )
+    _, _, _, nh, _, ny0 = measure_text(draw, num_str, m_font, rtl=False)
+    draw_text_aligned(
+        draw,
+        num_x + 14,
+        (y + 3) + (28 - nh) / 2 - ny0,
+        num_str,
+        m_font,
+        (10, 15, 28) if is_active else pal["tip_text"],
+        align="center",
+        rtl=False,
+    )
+
+    txt_color = (255, 255, 255) if is_active else (226, 232, 240)
+    for line in lines:
+      draw_text_aligned(
+          draw,
+          card_right - 68 if line_ar else card_left + 68,
+          y + 2,
+          line,
+          b_font,
+          txt_color,
+          align="right" if line_ar else "left",
+          rtl=line_ar,
+      )
+      y += line_step
+    y += 18 if is_vertical else 14
+
+  if as_steps and len(badge_centers) >= 2:
+    for (cx1, _, yb1), (cx2, yt2, _) in zip(badge_centers, badge_centers[1:]):
+      if abs(cx1 - cx2) < 8 and yt2 > yb1 + 4:
+        draw.line([(cx1, yb1 + 2), (cx2, yt2 - 3)], fill=pal["accent"], width=2)
+        draw.polygon([(cx2, yt2 - 1), (cx2 - 5, yt2 - 8), (cx2 + 5, yt2 - 8)], fill=pal["accent"])
+
+
+def _render_comparison_layout(
+    draw, bullets, shown_count, visible_bullets, show_tip, has_tip, card_box, pal, b_font, m_font, ar, is_vertical
+):
+  card_left, card_top, card_right, card_bottom = card_box
+  items = bullets[:shown_count]
+  pad, gap = 18, 16
+  alt_accent = (251, 191, 36) if pal["accent"] != (251, 191, 36) else (56, 189, 248)
+
+  if is_vertical:
+    col_w = (card_right - card_left) - pad * 2
+    row_slot_h = max(92, ((card_bottom - card_top) - pad * 2 - gap * max(0, len(items) - 1)) // max(1, len(items)))
+    for b_idx, bullet in enumerate(items):
+      is_active = (visible_bullets is not None) and (b_idx == shown_count - 1) and (not show_tip or not has_tip)
+      col_c = pal["accent"] if b_idx % 2 == 0 else alt_accent
+      bx1, bx2 = card_left + pad, card_left + pad + col_w
+      by1 = card_top + pad + b_idx * (row_slot_h + gap)
+      by2 = min(card_bottom - 10, by1 + row_slot_h)
+      if by2 - by1 < 54:
+        break
+      draw.rounded_rectangle([(bx1, by1), (bx2, by2)], radius=14, fill=pal["accent_soft"] if is_active else pal["bg_top"], outline=col_c, width=2 if is_active else 1)
+      line_ar = is_arabic(bullet) or ar
+      lines = wrap_text_by_width(draw, bullet, b_font, col_w - 32, rtl=line_ar)[:3]
+      ty = by1 + 14
+      for line in lines:
+        draw_text_aligned(draw, bx2 - 16 if line_ar else bx1 + 16, ty, line, b_font, (255, 255, 255) if is_active else (226, 232, 240), align="right" if line_ar else "left", rtl=line_ar)
+        ty += 34
+    return
+
+  mid = (len(bullets) + 1) // 2
+  groups = [bullets[:mid], bullets[mid:]]
+  col_w = ((card_right - card_left) - pad * 2 - gap) // 2
+  col_y1, col_y2 = card_top + pad, card_bottom - pad
+
+  for c_idx, grp in enumerate(groups):
+    col_c = pal["accent"] if c_idx == 0 else alt_accent
+    cx1 = card_left + pad + c_idx * (col_w + gap)
+    cx2 = cx1 + col_w
+    draw.rounded_rectangle([(cx1, col_y1), (cx2, col_y2)], radius=14, fill=pal["bg_top"], outline=col_c, width=2)
+    hdr_lbl = f"المحور {c_idx + 1}" if ar else f"Point {c_idx + 1}"
+    draw.rounded_rectangle([(cx1 + 14, col_y1 + 12), (cx2 - 14, col_y1 + 44)], radius=10, fill=pal["accent_soft"])
+    draw_text_aligned(draw, (cx1 + cx2) / 2, col_y1 + 17, hdr_lbl, m_font, col_c, align="center", rtl=ar)
+    y = col_y1 + 58
+    for item_offset, bullet in enumerate(grp):
+      global_idx = item_offset if c_idx == 0 else (mid + item_offset)
+      if global_idx >= shown_count or y > col_y2 - 36:
+        continue
+      is_active = (visible_bullets is not None) and (global_idx == shown_count - 1) and (not show_tip or not has_tip)
+      line_ar = is_arabic(bullet) or ar
+      lines = wrap_text_by_width(draw, bullet, b_font, col_w - 34, rtl=line_ar)
+      for line in lines:
+        if y > col_y2 - 28:
+          break
+        draw_text_aligned(draw, cx2 - 16 if line_ar else cx1 + 16, y, line, b_font, (255, 255, 255) if is_active else (226, 232, 240), align="right" if line_ar else "left", rtl=line_ar)
+        y += 32
+      y += 14
+
+
+def _render_dialogue_layout(
+    img, draw, bullets, shown_count, visible_bullets, show_tip, has_tip, card_box, pal, b_font, ar, is_vertical, main_char, mood,
+    skip_actor_overlay=False,
+):
+  card_left, card_top, card_right, card_bottom = card_box
+  partner_char = "student" if main_char != "student" else "robot"
+  avatar_size = 64 if is_vertical else 72
+  y = card_top + 18
+  line_step = 34 if is_vertical else 32
+  alt_accent = (251, 191, 36) if pal["accent"] != (251, 191, 36) else (52, 211, 153)
+  dialogue_actors = []
+
+  for b_idx, bullet in enumerate(bullets[:shown_count]):
+    if y > card_bottom - 68:
+      break
+    is_active = (visible_bullets is not None) and (b_idx == shown_count - 1) and (not show_tip or not has_tip)
+    speaker_right = (b_idx % 2 == 0) if ar else (b_idx % 2 == 1)
+    sp_char = main_char if b_idx % 2 == 0 else partner_char
+    sp_accent = pal["accent"] if b_idx % 2 == 0 else alt_accent
+    sp_mood = mood if is_active else ("happy" if b_idx % 2 == 0 else "explaining")
+
+    avail_w = (card_right - card_left) - avatar_size - 72
+    line_ar = is_arabic(bullet) or ar
+    lines = wrap_text_by_width(draw, bullet, b_font, avail_w - 32, rtl=line_ar)
+    bub_h = max(avatar_size + 6, len(lines) * line_step + 24)
+    if y + bub_h > card_bottom - 8:
+      break
+
+    if speaker_right:
+      av_cx = card_right - 18 - avatar_size // 2
+      bx2 = av_cx - avatar_size // 2 - 18
+      bx1 = card_left + 22
+      tail_pts = [(bx2 - 1, y + 26), (bx2 + 13, y + 32), (bx2 - 1, y + 40)]
+    else:
+      av_cx = card_left + 18 + avatar_size // 2
+      bx1 = av_cx + avatar_size // 2 + 18
+      bx2 = card_right - 22
+      tail_pts = [(bx1 + 1, y + 26), (bx1 - 13, y + 32), (bx1 + 1, y + 40)]
+
+    sp_size = int(avatar_size * (1.14 if is_active else 1.0))
+    sp_pose = 1 if is_active else 0
+    actor_spec = (
+        av_cx,
+        y + avatar_size // 2 + 2,
+        sp_size,
+        sp_char if sp_char != "none" else "hero",
+        sp_mood,
+        sp_accent,
+        pal["accent_soft"],
+        speaker_right,
+        sp_pose,
+    )
+    dialogue_actors.append(actor_spec)
+    if not skip_actor_overlay:
+      paste_character(img, *actor_spec)
+    bub_fill = pal["accent_soft"] if is_active else pal["bg_top"]
+    draw.rounded_rectangle([(bx1, y), (bx2, y + bub_h)], radius=16, fill=bub_fill, outline=sp_accent, width=2 if is_active else 1)
+    draw.polygon(tail_pts, fill=bub_fill, outline=sp_accent)
+
+    ty = y + 12
+    for line in lines:
+      draw_text_aligned(draw, bx2 - 16 if line_ar else bx1 + 16, ty, line, b_font, (255, 255, 255) if is_active else (226, 232, 240), align="right" if line_ar else "left", rtl=line_ar)
+      ty += line_step
+    y += bub_h + 14
+
+  return dialogue_actors
+
+
+def _draw_cinema_slide(
+    lesson_title,
+    slide_title,
+    bullets,
+    illus_path,
+    out_img,
+    slide_idx,
+    total_slides,
+    ar,
+    pro_tip,
+    lesson_num,
+    visible_bullets,
+    show_tip,
+    W,
+    H,
+    pal,
+    mode_cfg,
+):
+  """Render widescreen atmospheric cinema scene with letterbox bars & dramatic narration card."""
+  is_vertical = H > W
+  if illus_path and os.path.exists(illus_path):
+    try:
+      img = prepare_cinema_backdrop(illus_path, W, H).copy()
+      draw = ImageDraw.Draw(img)
+    except Exception:
+      img, draw = _create_gradient_slide(W, H, pal["bg_top"], pal["bg_bot"], pal["accent"], is_cartoon=False)
+  else:
+    img, draw = _create_gradient_slide(W, H, pal["bg_top"], pal["bg_bot"], pal["accent"], is_cartoon=False)
+
+  t_font, b_font, m_font = get_fonts(
+      title_size=34 if is_vertical else 38,
+      body_size=26 if is_vertical else 27,
+      meta_size=18,
+  )
+  bar_h = 56 if not is_vertical else 40
+  draw.rectangle([(0, 0), (W, bar_h)], fill=(5, 7, 14))
+  draw.rectangle([(0, H - bar_h), (W, H)], fill=(5, 7, 14))
+  draw.rectangle([(0, 0), (int(W * (slide_idx / max(1, total_slides))), 4)], fill=pal["accent"])
+
+  margin_x = 40 if is_vertical else 72
+  scene_lbl = f"{mode_cfg['badge_ar'] if ar else mode_cfg['badge_en']} {lesson_num or ''} • {slide_idx}/{total_slides}".strip()
+  draw_text_aligned(draw, margin_x if not ar else W - margin_x, 16 if not is_vertical else 10, scene_lbl, m_font, pal["tip_text"], align="right" if ar else "left", rtl=ar)
+  draw_text_aligned(draw, W - margin_x if not ar else margin_x, H - bar_h + 16, lesson_title, m_font, (148, 163, 184), align="left" if ar else "right", rtl=ar)
+
+  # Narrative glass panel in lower third
+  shown_count = len(bullets) if visible_bullets is None else min(len(bullets), visible_bullets)
+  active_text = " ".join(bullets[max(0, shown_count - 1):shown_count]) if bullets else slide_title
+  panel_top = H - bar_h - (270 if is_vertical else 225)
+  panel_bot = H - bar_h - 18
+  draw.rounded_rectangle([(margin_x, panel_top), (W - margin_x, panel_bot)], radius=18, fill=(10, 15, 28), outline=pal["accent"], width=2)
+
+  title_lines = wrap_text_by_width(draw, slide_title, t_font, W - margin_x * 2 - 48, rtl=ar)[:1]
+  y = panel_top + 16
+  for tl in title_lines:
+    draw_text_aligned(draw, W - margin_x - 24 if ar else margin_x + 24, y, tl, t_font, pal["accent"], align="right" if ar else "left", rtl=ar)
+    y += 46
+
+  text_lines = wrap_text_by_width(draw, active_text, b_font, W - margin_x * 2 - 48, rtl=ar)[:2]
+  for ln in text_lines:
+    draw_text_aligned(draw, W - margin_x - 24 if ar else margin_x + 24, y, ln, b_font, (248, 250, 252), align="right" if ar else "left", rtl=ar)
+    y += 38
+
+  if pro_tip and show_tip:
+    draw_text_aligned(draw, W / 2, panel_bot - 34, pro_tip.strip(), m_font, pal["tip_text"], align="center", rtl=is_arabic(pro_tip) or ar)
+
+  img.save(out_img)
+
+
+@lru_cache(maxsize=16)
+def _build_slide_chrome_cached(
+    lesson_title,
+    slide_title,
+    illus_path,
+    illus_mtime,
+    slide_idx,
+    total_slides,
+    ar,
+    has_tip,
+    lesson_num,
+    p_idx,
+    canvas_size,
+    content_mode,
+    norm_layout,
+    character,
+    diagram_json,
+    bg_theme,
+):
+  """Build and cache static slide chrome shared across all bullet-reveal frames."""
+  W, H = canvas_size
+  is_vertical = H > W
+  mode_cfg = CONTENT_MODES.get(content_mode, CONTENT_MODES["كورس احترافي (Course)"])
+  mode_key = mode_cfg["key"]
+  is_cartoon = mode_key == "cartoon"
+  pal = SLIDE_PALETTES[p_idx % len(SLIDE_PALETTES)]
+  diagram = json.loads(diagram_json) if diagram_json else None
+
+  img, draw = _create_gradient_slide(
+      W, H, pal["bg_top"], pal["bg_bot"], pal["accent"], is_cartoon=is_cartoon, theme_name=bg_theme
+  )
+  draw.rectangle([(0, 0), (W, 8)], fill=(30, 41, 59))
+  draw.rectangle([(0, 0), (int(W * (slide_idx / max(total_slides, 1))), 8)], fill=pal["accent"])
+  draw.rectangle([(0, H - 48), (W, H)], fill=(10, 16, 30))
+
+  t_font, b_font, m_font = get_fonts(
+      title_size=34 if is_vertical else 35,
+      body_size=25 if is_vertical else 24,
+      meta_size=18,
+  )
+  has_img = bool(illus_path and os.path.exists(illus_path))
+  has_diagram = isinstance(diagram, dict) and bool(diagram.get("diagram_type"))
+  has_visual_panel = has_img or has_diagram
+  resolved_char = resolve_slide_character(character, mode_key, slide_idx)
+
+  mode_lbl = mode_cfg["badge_ar"] if ar else mode_cfg["badge_en"]
+  badge_txt = (
+      f"{mode_lbl} {lesson_num}  •  {slide_idx}/{total_slides}"
+      if lesson_num
+      else f"{mode_lbl}  •  {slide_idx}/{total_slides}"
+  )
+  _, _, bw, bh, _, by0 = measure_text(draw, badge_txt, m_font, rtl=ar)
+  pill_h = bh + 18
+  margin_x = 38 if is_vertical else 60
+  if is_vertical:
+    bx1 = (W - bw - 28) / 2
+    bx2 = bx1 + bw + 28
+    badge_y = 26
+  else:
+    bx1 = margin_x if ar else W - margin_x - bw - 28
+    bx2 = bx1 + bw + 28
+    badge_y = 24
+
+  draw.rounded_rectangle([(bx1, badge_y), (bx2, badge_y + pill_h)], radius=14, fill=pal["accent_soft"], outline=pal["accent"], width=1)
+  draw_text_aligned(draw, (bx1 + bx2) / 2, badge_y + (pill_h - bh) / 2 - by0, badge_txt, m_font, pal["tip_text"], align="center", rtl=ar)
+
+  if is_vertical:
+    ty = badge_y + pill_h + 20
+    title_lines = wrap_text_by_width(draw, slide_title, t_font, W - margin_x * 2, rtl=ar)[:3]
+    for t_line in title_lines:
+      draw_text_aligned(draw, W / 2, ty, t_line, t_font, pal["accent"], align="center", rtl=ar)
+      ty += 44
+  else:
+    title_max_w = W - (margin_x * 2 + bw + 44)
+    title_lines = wrap_text_by_width(draw, slide_title, t_font, title_max_w, rtl=ar)[:2]
+    ty = 26
+    for t_line in title_lines:
+      draw_text_aligned(draw, W - margin_x if ar else margin_x, ty, t_line, t_font, pal["accent"], align="right" if ar else "left", rtl=ar)
+      ty += 46
+
+  div_y = ty + (20 if is_vertical else 12)
+  if is_vertical:
+    draw.line([(W // 2 - 110, div_y), (W // 2 + 110, div_y)], fill=pal["accent"], width=2)
+  else:
+    dx1 = W - margin_x - 220 if ar else margin_x
+    draw.line([(dx1, div_y), (dx1 + 220, div_y)], fill=pal["accent"], width=2)
+
+  tip_block_h = (122 if is_vertical else 96) if has_tip else 0
+  card_bottom = H - 64 - tip_block_h - (14 if has_tip else 0)
+  base_top = max(div_y + 18, 134 if not is_vertical else div_y + 18)
+
+  show_char_stage = (
+      (resolved_char != "none")
+      and (not has_visual_panel)
+      and (norm_layout not in ("comparison", "dialogue"))
+  )
+
+  actor_slot = None
+  if is_vertical:
+    card_top = base_top
+    if has_visual_panel:
+      img_w, img_h = W - margin_x * 2, 250
+      try:
+        if has_img:
+          framed = prepare_framed_image(illus_path, img_w, img_h, pal["accent"])
+          img.paste(framed, (margin_x - 8, card_top - 8), framed)
+        else:
+          diag_im = render_diagram_image(diagram, img_w, img_h, pal, rtl=ar)
+          img.paste(diag_im, (margin_x, card_top), diag_im)
+        if resolved_char != "none":
+          actor_slot = (margin_x + 62, card_top + img_h - 36, 104, False)
+        card_top += img_h + 20
+      except Exception:
+        has_visual_panel = False
+    if (not has_visual_panel) and show_char_stage:
+      actor_slot = (W // 2, card_top + 64, 126, ar)
+      card_top += 140
+    card_left, card_right = margin_x, W - margin_x
+  else:
+    card_top = base_top
+    card_left, card_right = margin_x, W - margin_x
+    if has_visual_panel:
+      img_w, img_h = 396, min(370, max(240, card_bottom - card_top - 8))
+      ix = margin_x if ar else (W - margin_x - img_w)
+      iy = card_top + max(0, (card_bottom - card_top - img_h) // 2)
+      try:
+        if has_img:
+          framed = prepare_framed_image(illus_path, img_w, img_h, pal["accent"])
+          img.paste(framed, (ix - 8, iy - 8), framed)
+        else:
+          diag_im = render_diagram_image(diagram, img_w, img_h, pal, rtl=ar)
+          img.paste(diag_im, (ix, iy), diag_im)
+        if resolved_char != "none":
+          badge_cx = (ix + img_w - 28) if ar else (ix + 28)
+          actor_slot = (badge_cx, iy + img_h - 24, 108, not ar)
+        if ar:
+          card_left = ix + img_w + 28
+        else:
+          card_right = ix - 28
+      except Exception:
+        has_visual_panel = False
+
+    if (not has_visual_panel) and show_char_stage:
+      stage_w = 224
+      sx1 = margin_x if ar else (W - margin_x - stage_w)
+      sx2 = sx1 + stage_w
+      draw.rounded_rectangle([(sx1 + 4, card_top + 5), (sx2 + 4, card_bottom + 5)], radius=16, fill=(6, 10, 20))
+      draw.rounded_rectangle([(sx1, card_top), (sx2, card_bottom)], radius=16, fill=pal["card_bg"], outline=pal["card_border"], width=2)
+      stage_cy = (card_top + card_bottom) // 2 - 18
+      actor_slot = ((sx1 + sx2) // 2, stage_cy, 174, not ar)
+      role_lbl = (CHAR_LABELS_AR if ar else CHAR_LABELS_EN).get(resolved_char, "")
+      if role_lbl:
+        draw.rounded_rectangle([(sx1 + 26, card_bottom - 56), (sx2 - 26, card_bottom - 16)], radius=12, fill=pal["accent_soft"], outline=pal["accent"], width=1)
+        draw_text_aligned(draw, (sx1 + sx2) / 2, card_bottom - 51, role_lbl, m_font, pal["tip_text"], align="center", rtl=ar)
+      if ar:
+        card_left = sx2 + 24
+      else:
+        card_right = sx1 - 24
+
+  draw.rounded_rectangle([(card_left + 4, card_top + 5), (card_right + 4, card_bottom + 5)], radius=16, fill=(6, 10, 20))
+  draw.rounded_rectangle([(card_left, card_top), (card_right, card_bottom)], radius=16, fill=pal["card_bg"], outline=pal["card_border"], width=2)
+  stripe_x = (card_right - 6) if ar else (card_left + 2)
+  draw.rounded_rectangle([(stripe_x, card_top + 16), (stripe_x + 4, card_bottom - 16)], radius=2, fill=pal["accent"])
+
+  footer_txt = f"{lesson_title}   |   {slide_idx} من {total_slides}" if ar else f"{lesson_title}   |   {slide_idx} of {total_slides}"
+  draw_text_aligned(draw, (W / 2) if is_vertical else (W - margin_x if ar else margin_x), H - 36, footer_txt, m_font, (148, 163, 184), align="center" if is_vertical else ("right" if ar else "left"), rtl=ar)
+
+  return img, (card_left, card_top, card_right, card_bottom), resolved_char, actor_slot
+
+
+def draw_content_slide(
+    lesson_title,
+    slide_title,
+    bullets,
+    illus_path,
+    out_img,
+    slide_idx,
+    total_slides,
+    is_ar=None,
+    pro_tip="",
+    lesson_num=None,
+    visible_bullets=None,
+    show_tip=True,
+    palette_idx=None,
+    canvas_size=(1280, 720),
+    content_mode="كورس احترافي (Course)",
+    layout="cards",
+    character="auto",
+    mood="explaining",
+    skip_actor_overlay=False,
+    diagram=None,
+    background_theme="auto",
+):
+  """Render a complete slide (reusing cached chrome across bullet reveal frames)."""
+  W, H = canvas_size
+  is_vertical = H > W
+  mode_cfg = CONTENT_MODES.get(content_mode, CONTENT_MODES["كورس احترافي (Course)"])
+  mode_key = mode_cfg["key"]
+  p_idx = ((lesson_num or 1) + slide_idx - 2) if palette_idx is None else palette_idx
+  pal = SLIDE_PALETTES[p_idx % len(SLIDE_PALETTES)]
+  ar = (
+      is_arabic(slide_title) or any(is_arabic(b) for b in bullets)
+      if is_ar is None
+      else is_ar
+  )
+  norm_layout = layout if layout in ("cards", "steps", "comparison", "dialogue", "cinema") else "cards"
+  if norm_layout == "comparison" and len(bullets) < 2:
+    norm_layout = "cards"
+
+  if norm_layout == "cinema":
+    _draw_cinema_slide(
+        lesson_title, slide_title, bullets, illus_path, out_img, slide_idx, total_slides,
+        ar, pro_tip, lesson_num, visible_bullets, show_tip, W, H, pal, mode_cfg
+    )
+    return None
+
+  bg_theme = resolve_background_theme(mode_key, slide_title, explicit_theme=background_theme)
+  has_tip = bool(pro_tip and str(pro_tip).strip())
+  illus_mtime = int(os.path.getmtime(illus_path)) if (illus_path and os.path.exists(illus_path)) else 0
+  diag_json = json.dumps(diagram, sort_keys=True, ensure_ascii=False) if isinstance(diagram, dict) else ""
+
+  base_img, card_box, resolved_char, actor_slot = _build_slide_chrome_cached(
+      lesson_title,
+      slide_title,
+      illus_path or "",
+      illus_mtime,
+      slide_idx,
+      total_slides,
+      ar,
+      has_tip,
+      lesson_num,
+      p_idx,
+      tuple(canvas_size),
+      content_mode,
+      norm_layout,
+      character,
+      diag_json,
+      bg_theme,
+  )
+  img = base_img.copy()
+  draw = ImageDraw.Draw(img)
+  _, b_font, m_font = get_fonts(
+      title_size=34 if is_vertical else 35,
+      body_size=25 if is_vertical else 24,
+      meta_size=18,
+  )
+
+  active_mood = _resolve_active_mood(mood, visible_bullets, show_tip, has_tip)
+  actor_pose = (visible_bullets or 1) % 3
+  actor_overlay_meta = None
+  if actor_slot is not None and resolved_char != "none":
+    ax, ay, asz, aflip = actor_slot
+    actor_overlay_meta = (
+        ax, ay, asz, resolved_char, active_mood, pal["accent"], pal["accent_soft"], aflip, actor_pose
+    )
+    if not skip_actor_overlay:
+      paste_character(img, *actor_overlay_meta)
+
+  card_left, card_top, card_right, card_bottom = card_box
+  shown_count = len(bullets) if visible_bullets is None else min(len(bullets), visible_bullets)
+  if norm_layout == "dialogue":
+    dialogue_actors = _render_dialogue_layout(
+        img, draw, bullets, shown_count, visible_bullets, show_tip, has_tip,
+        card_box, pal, b_font, ar, is_vertical, resolved_char, active_mood,
+        skip_actor_overlay=skip_actor_overlay,
+    )
+    if dialogue_actors and resolved_char != "none":
+      actor_overlay_meta = {"kind": "dialogue", "actors": dialogue_actors}
+  elif norm_layout == "comparison":
+    _render_comparison_layout(
+        draw, bullets, shown_count, visible_bullets, show_tip, has_tip,
+        card_box, pal, b_font, m_font, ar, is_vertical
+    )
+  else:
+    _render_cards_or_steps(
+        draw, bullets, shown_count, visible_bullets, show_tip, has_tip,
+        card_box, pal, b_font, m_font, ar, is_vertical, as_steps=(norm_layout == "steps")
+    )
+
+  if has_tip and show_tip:
+    tip_top = card_bottom + 14
+    tip_bottom = H - 62
+    tip_ar = is_arabic(pro_tip) or ar
+    draw.rounded_rectangle([(card_left, tip_top), (card_right, tip_bottom)], radius=12, fill=pal["tip_bg"], outline=pal["accent"], width=2)
+    tip_prefix = mode_cfg["tip_ar"] if tip_ar else mode_cfg["tip_en"]
+    tip_lines = wrap_text_by_width(draw, f"{tip_prefix}{pro_tip.strip()}", m_font, (card_right - card_left) - 48, rtl=tip_ar)[: (3 if is_vertical else 2)]
+    tip_y = tip_top + 14
+    for t_line in tip_lines:
+      draw_text_aligned(draw, card_right - 22 if tip_ar else card_left + 22, tip_y, t_line, m_font, pal["tip_text"], align="right" if tip_ar else "left", rtl=tip_ar)
+      tip_y += 28
+
+  img.save(out_img)
+  return actor_overlay_meta
