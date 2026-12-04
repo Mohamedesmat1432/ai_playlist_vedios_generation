@@ -76,6 +76,59 @@ class TestRelevanceAndAssetLibrary(unittest.TestCase):
       unrelated = lib.find_best_local_asset("ancient roman aqueduct", used_assets=set())
       self.assertIsNone(unrelated)
 
+  def test_relevance_penalizes_watermarks_and_fetcher_combines_ddg_and_wiki(self):
+    c_watermark = VisualCandidate(
+        path_or_url="https://www.shutterstock.com/preview-heart.jpg",
+        source_kind="web",
+        width=1200,
+        height=800,
+        title="Human Heart Anatomy Medical",
+        tags="human heart anatomy",
+    )
+    c_clean = VisualCandidate(
+        path_or_url="https://images.example.org/heart-real.jpg",
+        source_kind="web",
+        width=1200,
+        height=800,
+        title="Human Heart Anatomy Medical",
+        tags="human heart anatomy",
+    )
+    self.assertGreater(
+        score_candidate(c_clean, "human heart anatomy"),
+        score_candidate(c_watermark, "human heart anatomy"),
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+      out_jpg = os.path.join(tmp, "picked.jpg")
+      with mock.patch(
+          "visuals.image_fetcher._collect_wikimedia_candidates",
+          return_value=[
+              VisualCandidate(
+                  path_or_url="https://commons.wikimedia.org/unrelated_chart.jpg",
+                  source_kind="wikimedia",
+                  width=800,
+                  height=600,
+                  title="Random Old Map",
+                  tags="map",
+              )
+          ],
+      ), mock.patch(
+          "visuals.image_fetcher._collect_ddgs_candidates",
+          return_value=[c_clean],
+      ), mock.patch(
+          "visuals.image_fetcher.AssetHubService.search",
+          return_value=[],
+      ), mock.patch(
+          "visuals.image_fetcher.download_candidate_image",
+          return_value=True,
+      ) as mock_dl:
+        picked = image_fetcher.fetch_illustration_sync(
+            "human heart anatomy", save_path=out_jpg, used_assets=set()
+        )
+        self.assertEqual(picked, out_jpg)
+        mock_dl.assert_called_once()
+        self.assertEqual(mock_dl.call_args[0][0], c_clean.path_or_url)
+
 
 if __name__ == "__main__":
   unittest.main()

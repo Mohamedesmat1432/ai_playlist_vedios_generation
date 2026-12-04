@@ -1,0 +1,10 @@
+{
+  "character_id": "presenter_f",
+  "name_ar": "المقدّمة (3D بشري)",
+  "name_en": "Presenter (3D Human)",
+  "backend": "talking_head",
+  "ar_voice": "ar-EG-SalmaNeural",
+  "en_voice": "en-US-AriaNeural",
+  "style_seed": 220,
+  "portrait_file": "portrait.png"
+}

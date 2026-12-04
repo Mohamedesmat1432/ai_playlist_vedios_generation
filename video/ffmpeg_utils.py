@@ -11,10 +11,14 @@ _LOGGER = get_logger("video.ffmpeg_utils")
 _DETECTED_HW_ENCODER: Optional[str] = None
 
 
+_DEFAULT_FFMPEG_TIMEOUT_SEC = max(10, int(os.environ.get("COURSE_FFMPEG_TIMEOUT_SEC", "600")))
+
+
 def detect_hardware_encoder(force_refresh: bool = False) -> str:
-  """Probe optional GPU H.264 encoder when COURSE_USE_GPU=1; default safely to libx264."""
+  """Probe optional GPU H.264 encoder when COURSE_USE_GPU=1|auto; default safely to libx264."""
   global _DETECTED_HW_ENCODER
-  if os.environ.get("COURSE_USE_GPU", "0").strip() != "1":
+  gpu_flag = os.environ.get("COURSE_USE_GPU", "0").strip().lower()
+  if gpu_flag not in ("1", "true", "auto"):
     return "libx264"
   if _DETECTED_HW_ENCODER is not None and not force_refresh:
     return _DETECTED_HW_ENCODER
@@ -40,6 +44,7 @@ def detect_hardware_encoder(force_refresh: bool = False) -> str:
           ],
           stdout=subprocess.DEVNULL,
           stderr=subprocess.DEVNULL,
+          timeout=10,
       )
       if probe.returncode == 0:
         _DETECTED_HW_ENCODER = cand
@@ -50,7 +55,13 @@ def detect_hardware_encoder(force_refresh: bool = False) -> str:
   return "libx264"
 
 
-def get_video_encode_args(encoder: str, preset: str, crf: int, threads: Optional[int] = None) -> List[str]:
+def get_video_encode_args(
+    encoder: str,
+    preset: str,
+    crf: int,
+    threads: Optional[int] = None,
+    tune: Optional[str] = None,
+) -> List[str]:
   """Return FFmpeg video codec flags tailored to libx264 or detected GPU encoder."""
   if encoder == "h264_nvenc":
     return ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", str(crf)]
@@ -59,14 +70,31 @@ def get_video_encode_args(encoder: str, preset: str, crf: int, threads: Optional
   if encoder == "h264_vaapi":
     return ["-c:v", "h264_vaapi", "-qp", str(crf)]
   args = ["-c:v", "libx264", "-preset", preset, "-crf", str(crf)]
+  if tune in ("film", "animation", "grain", "stillimage"):
+    args += ["-tune", tune]
   if threads is not None:
     args += ["-threads", str(max(1, int(threads)))]
   return args
 
 
-def run_ffmpeg(cmd: List[str], context: str = "ffmpeg") -> subprocess.CompletedProcess:
-  """Run FFmpeg command and log stderr tail on failure before re-raising."""
-  proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+def run_ffmpeg(
+    cmd: List[str],
+    context: str = "ffmpeg",
+    timeout: Optional[int] = None,
+) -> subprocess.CompletedProcess:
+  """Run FFmpeg command with bounded timeout and stderr tail logging on failure."""
+  eff_timeout = _DEFAULT_FFMPEG_TIMEOUT_SEC if timeout is None else max(1, int(timeout))
+  try:
+    proc = subprocess.run(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=eff_timeout,
+    )
+  except subprocess.TimeoutExpired as exc:
+    _LOGGER.error("%s timed out after %ds", context, eff_timeout)
+    raise RuntimeError(f"{context} timed out after {eff_timeout}s") from exc
   if proc.returncode != 0:
     err_tail = (proc.stderr or "").strip()[-600:]
     _LOGGER.error("%s failed (code %d): %s", context, proc.returncode, err_tail)
@@ -77,6 +105,11 @@ def run_ffmpeg(cmd: List[str], context: str = "ffmpeg") -> subprocess.CompletedP
 def calc_segment_worker_budget(num_tasks: int, lesson_concurrency: int = 3) -> Tuple[int, int]:
   """Bound (segment_workers, ffmpeg_threads) so total encoder threads stay <= CPU count."""
   cpu_budget = max(2, os.cpu_count() or 4)
+  if cpu_budget <= 4:
+    # Keep dual-core/4-thread machines snappy by running max 2 segment encoders with 1 thread each
+    max_seg_workers = min(max(1, num_tasks), 2 if lesson_concurrency <= 1 else 1)
+    ffmpeg_threads = 2 if max_seg_workers == 1 else 1
+    return max_seg_workers, ffmpeg_threads
   per_lesson_threads = max(1, cpu_budget // max(1, int(lesson_concurrency)))
   max_seg_workers = min(max(1, num_tasks), max(1, per_lesson_threads), 6)
   ffmpeg_threads = max(1, min(2, per_lesson_threads // max(1, max_seg_workers)))
@@ -168,20 +201,33 @@ def normalize_video_clip_segment(
 
 
 def build_ducked_audio_mix_filter(
-    voice_label: str, music_idx: int, speech_filter: str, use_ducking: bool = True
+    voice_label: str,
+    music_idx: int,
+    speech_filter: str,
+    use_ducking: bool = True,
+    sfx_idx: Optional[int] = None,
 ) -> str:
-  """Return FFmpeg filtergraph mixing speech with sidechain-ducked background music."""
+  """Return FFmpeg filtergraph mixing speech with sidechain-ducked background music and optional SFX."""
+  sfx_prep = (
+      f"[{sfx_idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[sfx_track];"
+      if sfx_idx is not None
+      else ""
+  )
+  sfx_mix = "[sfx_track]" if sfx_idx is not None else ""
+  n_mix = 3 if sfx_idx is not None else 2
   if use_ducking:
     return (
-        f"{voice_label}{speech_filter},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=1.15,asplit=2[voice_main][voice_sc];"
-        f"[{music_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=0.40[bg_raw];"
-        f"[bg_raw][voice_sc]sidechaincompress=threshold=0.025:ratio=4:attack=25:release=300[bg_duck];"
-        f"[voice_main][bg_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+        f"{voice_label}{speech_filter},aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=1.15,asplit=2[voice_main][voice_sc];"
+        f"[{music_idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=0.25[bg_raw];"
+        f"[bg_raw][voice_sc]sidechaincompress=threshold=0.02:ratio=5:attack=20:release=350[bg_duck];"
+        f"{sfx_prep}"
+        f"[voice_main][bg_duck]{sfx_mix}amix=inputs={n_mix}:duration=first:dropout_transition=2:normalize=0[aout]"
     )
   return (
-      f"{voice_label}{speech_filter},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=1.15[voice];"
-      f"[{music_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=0.35[bg];"
-      f"[voice][bg]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+      f"{voice_label}{speech_filter},aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=1.15[voice];"
+      f"[{music_idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=0.22[bg];"
+      f"{sfx_prep}"
+      f"[voice][bg]{sfx_mix}amix=inputs={n_mix}:duration=first:dropout_transition=2:normalize=0[aout]"
   )
 
 
@@ -198,22 +244,37 @@ def _run_xfade_batch(
     has_music: bool,
     bg_wav_path: Optional[str],
     speech_filter: str,
+    tune: Optional[str] = None,
+    sfx_wav_path: Optional[str] = None,
+    ass_subtitles_path: Optional[str] = None,
 ) -> float:
-  """Run xfade + acrossfade over <= 10 segments; returns resulting duration."""
+  """Run xfade + acrossfade over <= 10 segments (burning ASS inline on final pass); returns duration."""
   cmd = ["ffmpeg", "-y"]
   for seg in seg_files:
     cmd += ["-i", seg]
-  music_idx = len(seg_files)
+  next_idx = len(seg_files)
+  music_idx = None
+  sfx_idx = None
   if final_mp4 and has_music and bg_wav_path:
+    music_idx = next_idx
     cmd += ["-stream_loop", "-1", "-i", bg_wav_path]
+    next_idx += 1
+  if final_mp4 and sfx_wav_path and os.path.exists(sfx_wav_path):
+    sfx_idx = next_idx
+    cmd += ["-i", sfx_wav_path]
+    next_idx += 1
 
   slide_trans = (
-      ("smoothright", "circleopen", "wiperight", "dissolve")
+      ("fade", "smoothright", "dissolve")
       if rtl
-      else ("smoothleft", "circleopen", "wipeleft", "dissolve")
+      else ("fade", "smoothleft", "dissolve")
   )
+  has_ass = bool(final_mp4 and ass_subtitles_path and os.path.isfile(ass_subtitles_path))
   fc = []
-  v_prev, a_prev = "[0:v]", "[0:a]"
+  # Ensure explicit audio channel layout on every input for FFmpeg 7 acrossfade compatibility
+  for idx_a in range(len(seg_files)):
+    fc.append(f"[{idx_a}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[ia{idx_a}]")
+  v_prev, a_prev = "[0:v]", "[ia0]"
   offset = 0.0
   total_overlap = 0.0
   for k in range(1, len(seg_files)):
@@ -221,23 +282,44 @@ def _run_xfade_batch(
     pair_trans = max(2 / fps, round(pair_trans * fps) / fps)
     offset += max(0.2, seg_durs[k - 1] - pair_trans)
     total_overlap += pair_trans
-    v_out = "[vout]" if k == len(seg_files) - 1 else f"[vx{k}]"
-    a_out = ("[araw]" if final_mp4 else "[aout]") if k == len(seg_files) - 1 else f"[ax{k}]"
+    is_last = (k == len(seg_files) - 1)
+    v_out = ("[vx_fin]" if has_ass else "[vout]") if is_last else f"[vx{k}]"
+    a_out = ("[araw]" if final_mp4 else "[aout]") if is_last else f"[ax{k}]"
     tr = slide_trans[(k - 1) % len(slide_trans)]
     fc.append(f"{v_prev}[{k}:v]xfade=transition={tr}:duration={pair_trans:.4f}:offset={offset:.4f}{v_out}")
-    fc.append(f"{a_prev}[{k}:a]acrossfade=d={pair_trans:.4f}:c1=tri:c2=tri{a_out}")
+    fc.append(f"{a_prev}[ia{k}]acrossfade=d={pair_trans:.4f}:c1=tri:c2=tri{a_out}")
     v_prev, a_prev = v_out, a_out
 
-  if final_mp4:
-    if has_music and bg_wav_path:
-      fc.append(build_ducked_audio_mix_filter("[araw]", music_idx, speech_filter, use_ducking=True))
+  if has_ass:
+    escaped_ass = ass_subtitles_path.replace("\\", "/").replace(":", "\\:")
+    fc.append(f"{v_prev}ass='{escaped_ass}'[vout]")
+  elif len(seg_files) == 1:
+    fc.append("[0:v]null[vout]")
+    if final_mp4:
+      fc.append("[ia0]anull[araw]")
     else:
-      fc.append(f"[araw]{speech_filter}[aout]")
+      fc.append("[ia0]anull[aout]")
+
+  if final_mp4:
+    if music_idx is not None:
+      fc.append(build_ducked_audio_mix_filter("[araw]", music_idx, speech_filter, use_ducking=True, sfx_idx=sfx_idx))
+    elif sfx_idx is not None:
+      fc.append(
+          f"[araw]{speech_filter},aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[sp_norm];"
+          f"[{sfx_idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[sfx_tr];"
+          f"[sp_norm][sfx_tr]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]"
+      )
+    else:
+      fc.append(f"[araw]{speech_filter},aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[aout]")
+    enc = detect_hardware_encoder()
+    cpu_cnt = os.cpu_count() or 4
+    final_threads = max(1, cpu_cnt - 1) if cpu_cnt <= 4 else 0
+    v_args = get_video_encode_args(enc, preset, crf, threads=final_threads if enc == "libx264" else None, tune=tune)
     cmd += [
         "-filter_complex", ";".join(fc),
         "-map", "[vout]", "-map", "[aout]",
-        "-r", str(fps), "-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-threads", "0",
-        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+        "-r", str(fps), *v_args,
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart",
         out_path,
     ]
   else:
@@ -266,6 +348,9 @@ def merge_segments_hierarchical_xfade(
     bg_wav_path: Optional[str],
     speech_filter: str,
     max_batch: int = 8,
+    tune: Optional[str] = None,
+    sfx_wav_path: Optional[str] = None,
+    ass_subtitles_path: Optional[str] = None,
 ) -> None:
   """Merge >= 2 segments with smooth xfade/acrossfade regardless of segment count."""
   cur_files = list(segment_files)
@@ -298,6 +383,7 @@ def merge_segments_hierarchical_xfade(
     _run_xfade_batch(
         cur_files, cur_durs, output_mp4, fps, preset, crf, rtl, t_trans,
         final_mp4=True, has_music=has_music, bg_wav_path=bg_wav_path, speech_filter=speech_filter,
+        tune=tune, sfx_wav_path=sfx_wav_path, ass_subtitles_path=ass_subtitles_path,
     )
   finally:
     for p in created_intermediates:

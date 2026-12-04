@@ -8,6 +8,7 @@ import unittest
 from engine.cli import main as cli_main
 from engine.events import ProgressEvent
 from planning import PlanRequest, RuleBasedPlanner, estimate_episode_seconds, estimate_narration_seconds
+from planning.rule_planner import _derive_visual_query
 from schemas.plan import resolve_content_mode
 
 
@@ -102,6 +103,12 @@ class TestRuleBasedPlannerAndCLI(unittest.TestCase):
       self.assertEqual(data["planner_used"], "rule_based")
       self.assertEqual(data["mode_key"], "educational")
       self.assertGreaterEqual(data["total_lessons"], 1)
+
+  def test_derive_visual_query_maps_diverse_arabic_topics(self):
+    q_med = _derive_visual_query("تشريح القلب", "يعمل القلب على ضخ الدم في الجسم", "educational")
+    self.assertIn("heart", q_med.lower())
+    q_space = _derive_visual_query("استكشاف الفضاء", "دراسة الكواكب والمجرات في علم الفلك", "cinema")
+    self.assertIn("space", q_space.lower())
 
 
 if __name__ == "__main__":

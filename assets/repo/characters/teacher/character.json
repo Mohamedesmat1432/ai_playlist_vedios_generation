@@ -1,0 +1,10 @@
+{
+  "character_id": "teacher",
+  "name_ar": "المعلّم (3D بشري)",
+  "name_en": "Instructor (3D Human)",
+  "backend": "talking_head",
+  "ar_voice": "ar-SA-HamedNeural",
+  "en_voice": "en-US-GuyNeural",
+  "style_seed": 202,
+  "portrait_file": "portrait.png"
+}

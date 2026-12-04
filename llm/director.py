@@ -10,13 +10,26 @@ from openai import OpenAI
 
 from engine.events import ProgressCallback, ProgressEvent
 from ingest.pdf_ocr import chunk_text
-from schemas.plan import CONTENT_MODES, normalize_and_validate_plan, normalize_lessons_list
+from llm.prompts import compile_director_prompts
+from planning.duration import fit_episodes_to_duration_bounds, normalize_duration_bounds
+from planning.rule_planner import apply_social_microbeat_pacing
+from schemas.plan import CONTENT_MODES, normalize_and_validate_plan, normalize_lessons_list, resolve_content_mode
 
 GROQ_BASE_URL = os.environ.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
+OLLAMA_BASE_URL = os.environ.get(
+    "OLLAMA_BASE_URL",
+    "http://host.docker.internal:11434/v1" if os.path.exists("/.dockerenv") else "http://localhost:11434/v1",
+)
+OPENAI_BASE_URL = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
 DEFAULT_GROQ_MODELS = [
     "llama-3.3-70b-versatile",
     "qwen/qwen3.8-27b",
     "openai/gpt-oss-120b",
+]
+DEFAULT_OLLAMA_MODELS = [
+    "qwen2.5:1.5b",
+    "qwen2.5:7b",
+    "llama3.1:8b",
 ]
 NON_CHAT_MODEL_KEYWORDS = (
     "whisper",
@@ -58,6 +71,18 @@ def fetch_groq_chat_models_uncached(api_key, base_url=GROQ_BASE_URL):
     others = [m for m in ids if m not in preferred]
     ordered = list(dict.fromkeys(preferred + others))
     return ordered, None
+  except Exception as err:
+    return [], str(err)
+
+
+def fetch_ollama_models_uncached(base_url: str = OLLAMA_BASE_URL):
+  """Discover installed chat models on a local/remote Ollama OpenAI-compatible server."""
+  try:
+    client = OpenAI(base_url=base_url, api_key="ollama", timeout=4.0)
+    resp = client.models.list()
+    data = getattr(resp, "data", None) or []
+    ids = [m.id for m in data if _is_chat_model(m)]
+    return list(dict.fromkeys(ids)), None
   except Exception as err:
     return [], str(err)
 
@@ -139,126 +164,33 @@ def generate_lessons_batch(
     user_idea="",
     target_videos=5,
     previous_titles=None,
+    min_duration_sec=None,
+    max_duration_sec=None,
+    single_video=False,
+    canvas_size=(1280, 720),
+    enable_characters=True,
+    avatar_override=None,
 ):
-  """Generate structured playlist content via Groq API (content/director JSON only)."""
-  mode_cfg = CONTENT_MODES.get(content_mode, CONTENT_MODES["كورس احترافي (Course)"])
-  mode_key = mode_cfg["key"]
-
-  if output_language == "العربية (شرح عربي كامل)":
-    lang_rule = (
-        "1. اجعل جميع العناوين (title و slide_title) والنقاط (bullet_points) والنص الإضافي (pro_tip) والشرح الصوتي (narration) باللغة العربية الفصحى الواضحة والمتناسقة، مع الإبقاء فقط على المصطلحات التقنية الأساسية كما هي عند الحاجة."
-    )
-  elif output_language == "ثنائي اللغة: عربي + مصطلحات إنجليزية (منهج إنجليزي بشرح عربي)":
-    lang_rule = (
-        "1. نظام ثنائي اللغة (منهج إنجليزي بشرح عربي):\n"
-        "       - احتفظ بأسماء المفاهيم والأكواد والمصطلحات العلمية من المنهج الأصلي بالإنجليزية كما هي (مثل: Middleware Parameters أو Route Model Binding أو Dependency Injection)، واشرح معناها ووظيفتها باللغة العربية بجانبها.\n"
-        "       - مثال للشرائح: (title و slide_title بالعربية مع المصطلح الإنجليزي الرئيسي، وbullet_points تبدأ بالمصطلح الإنجليزي متبوعاً بنقطتين : ثم الشرح العربي المختصر، مثل: \"Middleware Parameters: تمرير معاملات ديناميكية للتحكم في الطلب\").\n"
-        "       - في حقل (narration): اشرح باللغة العربية الطبيعية السلسة مع نطق المصطلحات الإنجليزية كما هي في المنهج بدون ترجمة حرفية غريبة.\n"
-        "       - مهم: افصل أي كلمة عربية عن الكلمة الإنجليزية بمسافة ولا تلصق (الـ أو بـ أو لـ) مباشرة بالكلمة الإنجليزية (اكتب \"تقنية API\" وليس \"الـAPI\")."
-    )
-  elif output_language == "English":
-    lang_rule = (
-        "1. Write all titles (title, slide_title), bullet_points, pro_tip, and narration strictly in clear, natural, engaging English."
-    )
-  else:
-    lang_rule = (
-        "1. وحّد اللغة تماماً: اكتب العناوين والنقاط والشرح كلها بلغة واحدة متناسقة (تطابق لغة الفكرة أو الملف) دون خلط بين لغة في الشرائح ولغة أخرى في الصوت."
-    )
-
-  if mode_key == "cartoon":
-    style_instructions = (
-        "- حوّل الفكرة أو المادة إلى حلقات قصصية كرتونية ممتعة وشيقة بشخصيات واضحة وأحداث متسلسلة.\n"
-        "- اجعل كل شريحة مشهداً قصصياً (slide_title = عنوان المشهد) واختر غالباً layout=\"dialogue\" للحوارات، مع bullet_points من 2 إلى 3 جمل حوارية معبّرة وpro_tip كعبرة المشهد.\n"
-        "- اجعل narration بصوت راوٍ دافئ ومشوّق يحكي القصة بتشويق وحركة وتفاعل."
-    )
-  elif mode_key == "cinema":
-    style_instructions = (
-        "- صمّم مشاهد فيلم قصصي أو وثائقي سينمائي مترابط المشاهد (بداية مشوقة + تصاعد درامي + ذروة + خاتمة مؤثرة).\n"
-        "- اختر layout=\"cinema\" غالباً في المشاهد السينمائية، واجعل visual_query وصفاً سينمائياً دقيقاً بالإنجليزية (مثل \"ancient library dramatic lighting wide shot\" أو \"futuristic city sunset cinematic\").\n"
-        "- اجعل bullet_points عبارة عن جمل سردية سينمائية قصيرة (1 إلى 2 جملة معبرة للشاشة)، وnarration سرداً روائياً عميقاً وجذاباً."
-    )
-  elif mode_key == "tips":
-    style_instructions = (
-        "- حوّل المحتوى إلى سلسلة نصائح عملية سريعة وعالية القيمة (Actionable Tips).\n"
-        "- في كل شريحة ركز على: (المشكلة أو الخطأ الشائع + النصيحة العملية + الأثر أو النتيجة الفورية)، واختر layout مثل \"steps\" أو \"comparison\"، واجعل pro_tip خلاصة ذهبية قابلة للتطبيق فوراً."
-    )
-  elif mode_key == "shorts":
-    style_instructions = (
-        "- صمّم فيديوهات قصيرة سريعة الإيقاع مناسبة لـ YouTube Shorts / Reels (30 إلى 50 ثانية لكل فيديو).\n"
-        "- ابدأ كل فيديو بخطاف ناري (Hook) في أول 3 ثوانٍ يجذب الانتباه فوراً.\n"
-        "- اجعل كل شريحة مختصرة جداً (3 نقاط قصيرة لا تتجاوز كل نقطة 8 كلمات لتناسب شاشة الموبايل)، وpro_tip جملة ختامية قوية."
-    )
-  elif mode_key == "educational":
-    style_instructions = (
-        "- صمّم محتوى تعليمياً مبسطاً وممتعاً بأسلوب القصة والتشبيه الذكي.\n"
-        "- ابدأ بسؤال مثير للفضول أو موقف من الحياة اليومية، ثم اشرح الفكرة ببساطة وعمق، مع pro_tip يرسخ الفهم."
-    )
-  else:
-    style_instructions = (
-        "- صمّم دروس كورس تدريبي احترافي متدرج وعميق.\n"
-        "- ابدأ كل درس بخطاف يوضح أهمية الدرس عملياً، ثم اشرح المفاهيم بعمق (لماذا + كيف + مثال تطبيقي)، مع pro_tip احترافي في كل شريحة."
-    )
-
-  if trial_mode:
-    scope_rule = "أنشئ فيديو واحداً فقط (1 درس/حلقة) مكوناً من 3 إلى 4 شرائح مركزة ومبهرة كنسخة تجريبية."
-  elif not text_chunk:
-    scope_rule = f"أنشئ قائمة تشغيل متكاملة مكونة من {target_videos} فيديوهات متسلسلة ومتنوعة، في كل فيديو 3 إلى 5 شرائح غنية."
-  else:
-    scope_rule = "ادمج المفاهيم المترابطة في فيديوهات مركزة (3 إلى 5 شرائح غنية لكل فيديو بدون تكرار أو حشو)."
-
-  source_parts = []
-  if user_idea and user_idea.strip():
-    source_parts.append(f"وصف الفكرة وتوجيه المستخدم:\n{user_idea.strip()}")
-  if previous_titles:
-    titles_str = " | ".join(str(t).strip() for t in previous_titles[-8:] if str(t).strip())
-    if titles_str:
-      source_parts.append(f"عناوين الدروس السابقة (تجنب التكرار واستكمل السياق):\n{titles_str}")
-  if text_chunk and text_chunk.strip():
-    source_parts.append(f"المحتوى المرجعي (الجزء {idx} من {total}):\n{text_chunk.strip()}")
-  combined_source = "\n\n".join(source_parts)
-
-  prompt = f"""
-    أنت مخرج ومدير محتوى فيديو إبداعي. مهمتك توليد سيناريو وبيانات قائمة تشغيل فيديو احترافية من نوع: ({content_mode}).
-    القواعد الصارمة:
-    {lang_rule}
-    2. أسلوب وهيكلة المحتوى:
-       - {scope_rule}
-       {style_instructions}
-    3. الشرح الصوتي (narration) والإخراج البصري لكل مشهد:
-       - اكتب narration جاهزاً للإلقاء الصوتي الطبيعي بحماس وتشويق، وتجنب العبارات الجامدة المكررة مثل "في هذه الشريحة سنتعرف على...".
-       - اكتب السنوات والأرقام بأرقام واضحة (مثل 1995 و 2025) وتجنب الرموز البرمجية غير المنطوقة مثل ($ و @ و -> و => و {{}} و []).
-       - لكل شريحة/مشهد أضف حقول الإخراج المحلية التالية:
-         * "visual_query": 2 إلى 6 كلمات بحث بالإنجليزية تصف صورة أو مشهداً دقيقاً يعبر عن المحتوى.
-         * "layout": ("cards" للنقاط، "steps" للخطوات، "comparison" للمقارنة، "dialogue" للحوار الكرتوني، "cinema" للمشاهد السينمائية).
-         * "character": ("teacher" أو "robot" أو "student" أو "hero" أو "none" — ويفضل "none" في وضع cinema).
-         * "mood": ("explaining" أو "happy" أو "thinking" أو "excited" أو "pointing").
-         * "camera_motion": ("zoom_in" أو "zoom_out" أو "pan_lr" أو "static").
-    4. أعد النتيجة بصيغة JSON صالحة 100% فقط، بدون أي نصوص إضافية، بهذا الهيكل:
-    {{
-      "lessons": [
-        {{
-          "title": "عنوان الفيديو الجذاب",
-          "estimated_duration_seconds": 90,
-          "bgm_mood": "{mode_cfg.get('bgm_mood', 'calm')}",
-          "slides": [
-            {{
-              "slide_title": "عنوان الشريحة أو المشهد",
-              "bullet_points": ["نقطة مركزة ومباشرة 1", "نقطة 2", "نقطة 3"],
-              "pro_tip": "نصيحة عملية أو عبرة المشهد في سطر واحد.",
-              "narration": "النص الصوتي المشوّق والطبيعي لهذه الشريحة.",
-              "visual_query": "short english scene search query",
-              "layout": "{mode_cfg.get('default_layout', 'cards')}",
-              "character": "teacher",
-              "mood": "explaining",
-              "camera_motion": "{mode_cfg.get('default_camera', 'zoom_in')}"
-            }}
-          ]
-        }}
-      ]
-    }}
-    المدخلات:
-    {combined_source}
-    """
+  """Generate structured playlist content via mode-, aspect-, and setting-adaptive prompts."""
+  resolved_mode, _mode_cfg = resolve_content_mode(content_mode)
+  content_mode = resolved_mode
+  system_prompt, prompt = compile_director_prompts(
+      content_mode=content_mode,
+      output_language=output_language,
+      text_chunk=text_chunk,
+      idx=idx,
+      total=total,
+      user_idea=user_idea,
+      target_videos=target_videos,
+      trial_mode=trial_mode,
+      single_video=single_video,
+      previous_titles=previous_titles,
+      min_duration_sec=min_duration_sec,
+      max_duration_sec=max_duration_sec,
+      canvas_size=canvas_size,
+      enable_characters=enable_characters,
+      avatar_override=avatar_override,
+  )
 
   candidate_models = [model_name] + [
       m for m in (fallback_models or []) if m and m != model_name
@@ -267,14 +199,18 @@ def generate_lessons_batch(
 
   for active_model in candidate_models:
     use_json_mode = True
+    req_max_tokens = 8192
     model_last_err = None
     for attempt in range(max_retries):
       try:
         request_kwargs = {
             "model": active_model,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.45,
-            "max_tokens": 4096,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.55,
+            "max_tokens": req_max_tokens,
             "timeout": 90.0,
         }
         if use_json_mode:
@@ -284,7 +220,14 @@ def generate_lessons_batch(
         if not choices or not getattr(choices[0], "message", None):
           raise ValueError("Empty choices returned by model")
         raw = choices[0].message.content
-        return _parse_lessons_response(raw, content_mode=content_mode)
+        lessons = _parse_lessons_response(raw, content_mode=content_mode)
+        for ep in lessons:
+          for s_i, sl in enumerate(ep.get("slides") or [], 1):
+            if not sl.get("broll_query") and sl.get("visual_query"):
+              sl["broll_query"] = sl["visual_query"]
+            if sl.get("shot_type") in ("", "auto") and s_i % 3 == 1 and sl.get("broll_query"):
+              sl["shot_type"] = "broll_fullscreen"
+        return lessons
       except Exception as err:
         model_last_err = err
         status_code = _extract_status_code(err)
@@ -292,6 +235,9 @@ def generate_lessons_batch(
           raise RuntimeError(
               f"خطأ في صلاحية مفتاح Groq API ({status_code}) أثناء تحليل الجزء {idx}: {err}"
           )
+        if req_max_tokens > 4096 and status_code == 400 and "max_tokens" in str(err).lower():
+          req_max_tokens = 4096
+          continue
         if (
             use_json_mode
             and status_code == 400
@@ -321,22 +267,32 @@ def generate_lessons_batch(
 
 
 class GroqDirectorPlanner:
-  """Optional AI planner adapter wrapping Groq chat completions under BasePlanner."""
+  """Multi-provider AI Director supporting Groq, local Ollama, and any OpenAI-compatible API."""
 
   name = "groq"
 
   def __init__(
       self,
-      api_key: str,
-      model_name: str,
+      api_key: str = "",
+      model_name: str = "",
       base_url: str = GROQ_BASE_URL,
       fallback_models=None,
       store=None,
       project_key: str | None = None,
       regenerate_plan: bool = False,
+      provider: str | None = None,
   ):
-    self.api_key = api_key
-    self.model_name = model_name
+    inferred_prov = (
+        str(provider).strip().lower()
+        if provider
+        else ("ollama" if ("11434" in str(base_url) or "ollama" in str(base_url).lower()) else "groq")
+    )
+    self.provider = inferred_prov
+    self.name = inferred_prov if inferred_prov in ("ollama", "openai") else "groq"
+    self.api_key = (api_key or "").strip() or ("ollama" if inferred_prov == "ollama" else "")
+    self.model_name = (model_name or "").strip() or (
+        DEFAULT_OLLAMA_MODELS[0] if inferred_prov == "ollama" else DEFAULT_GROQ_MODELS[0]
+    )
     self.base_url = base_url
     self.fallback_models = list(fallback_models or [])
     self.store = store
@@ -344,9 +300,9 @@ class GroqDirectorPlanner:
     self.regenerate_plan = regenerate_plan
 
   def plan(self, request, on_progress: ProgressCallback | None = None):
-    if not self.api_key:
-      raise ValueError("Groq API key is required when using GroqDirectorPlanner.")
-    client = OpenAI(base_url=self.base_url, api_key=self.api_key, max_retries=0, timeout=90.0)
+    if not self.api_key and self.provider != "ollama":
+      raise ValueError(f"{self.provider.capitalize()} API key is required when using {type(self).__name__}.")
+    client = OpenAI(base_url=self.base_url, api_key=self.api_key or "ollama", max_retries=0, timeout=90.0)
     raw_text = (request.source_text or "").strip()
     if not raw_text and request.document is not None:
       raw_text = request.document.raw_text.strip()
@@ -355,6 +311,7 @@ class GroqDirectorPlanner:
       if on_progress:
         on_progress(ProgressEvent(stage="planning", message=msg, level="warning"))
 
+    single_mode = bool(getattr(request, "single_video", False))
     if not raw_text:
       if on_progress:
         on_progress(ProgressEvent(stage="planning", message="🧠 جاري توليد خطة الفيديوهات عبر Groq API...", progress=0.2))
@@ -363,7 +320,13 @@ class GroqDirectorPlanner:
           fallback_models=self.fallback_models, status_callback=_warn,
           output_language=request.output_language, trial_mode=request.trial_mode,
           content_mode=request.content_mode, user_idea=request.user_idea,
-          target_videos=1 if request.trial_mode else request.target_videos,
+          target_videos=1 if (request.trial_mode or single_mode) else request.target_videos,
+          min_duration_sec=getattr(request, "min_duration_sec", None),
+          max_duration_sec=getattr(request, "max_duration_sec", None),
+          single_video=single_mode,
+          canvas_size=getattr(request, "canvas_size", (1280, 720)),
+          enable_characters=bool(getattr(request, "enable_characters", True)),
+          avatar_override=getattr(request, "avatar_override", None),
       )
     else:
       chunks = chunk_text(raw_text)
@@ -399,8 +362,14 @@ class GroqDirectorPlanner:
             fallback_models=self.fallback_models, status_callback=_warn,
             output_language=request.output_language, trial_mode=request.trial_mode,
             content_mode=request.content_mode, user_idea=request.user_idea,
-            target_videos=1 if request.trial_mode else request.target_videos,
+            target_videos=1 if (request.trial_mode or single_mode) else request.target_videos,
             previous_titles=prev_titles,
+            min_duration_sec=getattr(request, "min_duration_sec", None),
+            max_duration_sec=getattr(request, "max_duration_sec", None),
+            single_video=single_mode,
+            canvas_size=getattr(request, "canvas_size", (1280, 720)),
+            enable_characters=bool(getattr(request, "enable_characters", True)),
+            avatar_override=getattr(request, "avatar_override", None),
         )
         if request.trial_mode and batch_lessons:
           batch_lessons = [batch_lessons[0]]
@@ -418,11 +387,106 @@ class GroqDirectorPlanner:
       if self.store is not None and self.project_key and not request.trial_mode:
         self.store.clear_chunks(self.project_key)
 
+    if single_mode and all_lessons:
+      merged_slides = []
+      for ep in all_lessons:
+        merged_slides.extend(ep.get("slides") or [])
+      first_ep = all_lessons[0]
+      all_lessons = [{
+          "lesson_number": 1,
+          "title": str(request.title or first_ep.get("title") or "Full Video"),
+          "estimated_duration_seconds": sum(int(ep.get("estimated_duration_seconds") or 60) for ep in all_lessons),
+          "bgm_mood": first_ep.get("bgm_mood", "calm"),
+          "slides": merged_slides[:24],
+      }]
+
+    resolved_mode, mode_cfg = resolve_content_mode(request.content_mode)
+    mode_key = mode_cfg["key"]
+    use_io = (mode_key != "shorts")
+    if all_lessons:
+      if mode_key in ("shorts", "tips"):
+        for ep in all_lessons:
+          ep["slides"] = apply_social_microbeat_pacing(ep.get("slides") or [], mode_key)
+
+    min_d, max_d = normalize_duration_bounds(
+        getattr(request, "min_duration_sec", None),
+        getattr(request, "max_duration_sec", None),
+    )
+    if all_lessons and (min_d is not None or max_d is not None):
+      is_ar = "English" not in str(request.output_language or "")
+      fit_episodes_to_duration_bounds(
+          all_lessons,
+          min_duration_sec=min_d,
+          max_duration_sec=max_d,
+          tts_rate=getattr(request, "tts_rate", "+0%"),
+          use_intro_outro=use_io,
+          is_ar=is_ar,
+      )
+
+    from assets.repo import StudioRepository
+
+    tmpl_ep = StudioRepository().get_template("auto", mode_key=mode_key)
     return normalize_and_validate_plan({
-        "schema_version": 1,
+        "schema_version": 2,
         "playlist_title": request.title,
-        "content_mode": request.content_mode,
+        "content_mode": resolved_mode,
+        "mode_key": mode_key,
+        "template_id": tmpl_ep.template_id if tmpl_ep else "auto",
+        "theme_id": tmpl_ep.theme_id if tmpl_ep else "auto",
+        "karaoke_captions": mode_key == "shorts",
+        "use_intro_outro": use_io,
+        "min_duration_sec": min_d,
+        "max_duration_sec": max_d,
         "planner_used": self.name,
         "source_type": request.source_type,
         "lessons": all_lessons,
     })
+
+
+AIDirectorPlanner = GroqDirectorPlanner
+
+
+def create_director_planner(
+    provider: str = "groq",
+    api_key: str = "",
+    model_name: str = "",
+    base_url: str = "",
+    fallback_models=None,
+    store=None,
+    project_key: str | None = None,
+    regenerate_plan: bool = False,
+):
+  """Instantiate a configured multi-provider AI director planner (groq | ollama | openai)."""
+  prov = str(provider or "groq").strip().lower()
+  if prov == "ollama":
+    resolved_key = (api_key or "").strip() or "ollama"
+    resolved_model = (model_name or "").strip() or os.environ.get("OLLAMA_MODEL", "").strip() or DEFAULT_OLLAMA_MODELS[0]
+    resolved_url = (base_url or "").strip() or OLLAMA_BASE_URL
+    fallbacks = DEFAULT_OLLAMA_MODELS if fallback_models is None else fallback_models
+  elif prov == "openai":
+    resolved_key = (api_key or "").strip() or os.environ.get("OPENAI_API_KEY", "").strip()
+    if not resolved_key:
+      raise ValueError("OPENAI_API_KEY is required for planner='openai'.")
+    resolved_model = (model_name or "").strip() or os.environ.get("OPENAI_MODEL", "").strip() or "gpt-4o-mini"
+    resolved_url = (base_url or "").strip() or OPENAI_BASE_URL
+    fallbacks = [] if fallback_models is None else fallback_models
+  elif prov == "groq":
+    resolved_key = (api_key or "").strip() or os.environ.get("GROQ_API_KEY", "").strip()
+    if not resolved_key:
+      raise ValueError("GROQ_API_KEY is required for planner='groq'.")
+    resolved_model = (model_name or "").strip() or os.environ.get("GROQ_MODEL", "").strip() or DEFAULT_GROQ_MODELS[0]
+    resolved_url = (base_url or "").strip() or GROQ_BASE_URL
+    fallbacks = DEFAULT_GROQ_MODELS if fallback_models is None else fallback_models
+  else:
+    raise ValueError(f"Unsupported AI planner provider: '{provider}'")
+
+  return GroqDirectorPlanner(
+      api_key=resolved_key,
+      model_name=resolved_model,
+      base_url=resolved_url,
+      fallback_models=fallbacks,
+      store=store,
+      project_key=project_key,
+      regenerate_plan=regenerate_plan,
+      provider=prov,
+  )

@@ -127,6 +127,28 @@ class TestQueueUXAndSpeed(unittest.TestCase):
       info = _build_slide_chrome_cached.cache_info()
       self.assertGreaterEqual(info.hits, 2)
 
+  def test_cross_container_heartbeat_and_old_job_pruning(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      store = StudioStore(db_path=os.path.join(tmp, "hb.db"))
+      mgr = JobManager(store=store)
+      self.assertFalse(mgr.is_worker_alive())
+
+      store.upsert_worker_heartbeat("worker-container:1", hostname="worker-container", pid=999999, current_job_id="j1")
+      self.assertTrue(mgr.is_worker_alive())
+      self.assertEqual(store.count_active_workers(max_age_sec=20.0), 1)
+      store.remove_worker_heartbeat("worker-container:1")
+      self.assertFalse(mgr.is_worker_alive())
+
+      jid = store.create_job("old_p", "render_playlist", {})
+      store.complete_job(jid, result={"project_dir": tmp})
+      # Backdate completion > 40 days to verify retention cleanup
+      import sqlite3
+      with sqlite3.connect(store.db_path) as conn:
+        conn.execute("UPDATE jobs SET updated_at=1000.0 WHERE job_id=?", (jid,))
+      pruned = store.prune_old_jobs(max_age_days=30)
+      self.assertEqual(pruned, 1)
+      self.assertIsNone(store.get_job(jid))
+
 
 if __name__ == "__main__":
   unittest.main()

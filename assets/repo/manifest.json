@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "packs": [
+    {
+      "pack_id": "starter_studio_bundle",
+      "kind": "starter",
+      "version": "1.0.0",
+      "license": "CC0",
+      "bundled": true,
+      "title_ar": "حزمة الاستوديو الأساسية (LUTs + مؤثرات صوتية + قوالب)",
+      "title_en": "Starter Studio Bundle (LUTs, SFX, Templates, Themes)"
+    },
+    {
+      "pack_id": "studio_hd_backdrops",
+      "kind": "backgrounds",
+      "version": "1.0.0",
+      "license": "CC0",
+      "bundled": true,
+      "generator": "hd_backdrops",
+      "title_ar": "خلفيات استوديو وسينما 1080p محلية (بدون إنترنت)",
+      "title_en": "Offline 1080p Studio, Space, Cinema & Storybook Backdrops"
+    },
+    {
+      "pack_id": "wikimedia_earth_space_bg",
+      "kind": "backgrounds",
+      "version": "1.0.1",
+      "license": "CC0",
+      "bundled": false,
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Aurora_from_Space_Station_ISS_(cropped).jpg?width=1280",
+      "mirrors": [
+        "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c3/Aurora_from_Space_Station_ISS_%28cropped%29.jpg/1280px-Aurora_from_Space_Station_ISS_%28cropped%29.jpg"
+      ],
+      "offline_fallback": "space_aurora",
+      "sha256": "",
+      "title_ar": "خلفيات الفضاء والأرض عالية الدقة (Wikimedia CC0 + بديل محلي)",
+      "title_en": "High-Res Earth & Space Backdrop (Wikimedia CC0 + Local Fallback)"
+    },
+    {
+      "pack_id": "tiddybub_2d_characters",
+      "kind": "characters",
+      "provider": "tiddybub",
+      "version": "1.1.0",
+      "license": "CC0 1.0",
+      "bundled": false,
+      "archive_type": "zip",
+      "url": "https://github.com/Tiddybub/2d-assets/archive/refs/heads/main.zip",
+      "strip_top_dir": true,
+      "include_prefixes": ["characters", "sprites", "ui", "tiles-terrain", "effects", "fantasy", "modern-urban", "nature", "sci-fi"],
+      "offline_fallback": "starter_sprites",
+      "sha256": "",
+      "title_ar": "شخصيات ورسومات Tiddybub ثنائية الأبعاد (CC0)",
+      "title_en": "Tiddybub 2D Characters, Sprites & UI Pack (GitHub CC0)"
+    },
+    {
+      "pack_id": "kenney_interface_sounds",
+      "kind": "audio",
+      "provider": "kenney",
+      "version": "1.1.0",
+      "license": "CC0 1.0",
+      "bundled": false,
+      "archive_type": "zip",
+      "kenney_page": "https://kenney.nl/assets/interface-sounds",
+      "offline_fallback": "kenney_sfx",
+      "sha256": "",
+      "title_ar": "مؤثرات صوتية للواجهات والشرح من Kenney / CC0",
+      "title_en": "Kenney Interface Sounds Pack (CC0 SFX)"
+    },
+    {
+      "pack_id": "kenney_ui_pack",
+      "kind": "ui",
+      "provider": "kenney",
+      "version": "1.1.0",
+      "license": "CC0 1.0",
+      "bundled": false,
+      "archive_type": "zip",
+      "kenney_page": "https://kenney.nl/assets/ui-pack",
+      "github_subpath": "Tiddybub/2d-assets@main:ui/ui-pack",
+      "offline_fallback": "kenney_ui",
+      "sha256": "",
+      "title_ar": "أيقونات وإطارات واجهة Kenney (CC0)",
+      "title_en": "Kenney UI Icons & Panels Pack (CC0)"
+    },
+    {
+      "pack_id": "kenney_particle_pack",
+      "kind": "effects",
+      "provider": "kenney",
+      "version": "1.1.0",
+      "license": "CC0 1.0",
+      "bundled": false,
+      "archive_type": "zip",
+      "kenney_page": "https://kenney.nl/assets/particle-pack",
+      "github_subpath": "Tiddybub/2d-assets@main:effects/particle-pack",
+      "offline_fallback": "kenney_particles",
+      "sha256": "",
+      "title_ar": "مؤثرات وتوهجات جسيمات Kenney (CC0)",
+      "title_en": "Kenney Particle Overlays Pack (CC0)"
+    },
+    {
+      "pack_id": "kenney_toon_characters",
+      "kind": "characters",
+      "provider": "kenney",
+      "version": "1.1.0",
+      "license": "CC0 1.0",
+      "bundled": false,
+      "archive_type": "zip",
+      "kenney_page": "https://kenney.nl/assets/toon-characters-1",
+      "github_subpath": "Tiddybub/2d-assets@main:characters/toon-characters",
+      "offline_fallback": "starter_sprites",
+      "sha256": "",
+      "title_ar": "شخصيات كرتونية جاهزة Kenney Toon Characters (CC0)",
+      "title_en": "Kenney Toon Characters Pack (CC0)"
+    }
+  ]
+}

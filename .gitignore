@@ -28,6 +28,7 @@ groq_key
 
 # Runtime outputs & caches
 output_courses/
+assets/repo/local_packs/
 *.db
 *.db-shm
 *.db-wal

@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 import unittest
 
+from unittest import mock
+
 from tests._stubs import install_optional_media_stubs
 
 install_optional_media_stubs()
@@ -16,6 +18,8 @@ from audio.tts_router import (  # noqa: E402
     DEFAULT_UNIFIED_VOICE,
     UNIFIED_VOICE_OPTIONS,
     _split_bilingual_tts_segments,
+    _split_long_tts_text,
+    _tts_save_single,
     prepare_tts_text,
 )
 from visuals.text_bidi import LRI, PDI, is_arabic, isolate_ltr_in_rtl  # noqa: E402
@@ -95,6 +99,30 @@ class TestTTSAndBidi(unittest.TestCase):
     self.assertFalse(is_arabic("Hello Python 123"))
     isolated = isolate_ltr_in_rtl("تعلّم FastAPI هنا")
     self.assertIn(f"{LRI}FastAPI{PDI}", isolated)
+
+  def test_tts_long_split_and_timeout_fallback(self):
+    long_txt = " ".join(f"Sentence number {i} explains concepts." for i in range(60))
+    chunks = _split_long_tts_text(long_txt, max_chars=300)
+    self.assertGreater(len(chunks), 2)
+    self.assertTrue(all(len(c) <= 300 for c in chunks))
+
+    class _TimeoutComm:
+      def __init__(self, *a, **kw):
+        pass
+
+      async def save(self, out_path):
+        raise TimeoutError("simulated websocket timeout")
+
+    with tempfile.TemporaryDirectory() as tmp:
+      out_mp3 = os.path.join(tmp, "fb.mp3")
+      with mock.patch("audio.tts_router._build_edge_communicate", side_effect=lambda *a, **kw: _TimeoutComm()), \
+           mock.patch("audio.tts_router._synth_piper_sync", return_value=False), \
+           mock.patch("audio.tts_router._synth_kokoro_sync", return_value=False), \
+           mock.patch("audio.tts_router._synth_espeak_sync", return_value=False), \
+           mock.patch.dict(os.environ, {"COURSE_ALLOW_SILENT_TTS_FALLBACK": "1"}):
+        asyncio.run(_tts_save_single("Hello fallback", out_mp3, "en-US-GuyNeural", retries=1))
+        self.assertTrue(os.path.exists(out_mp3))
+        self.assertGreater(os.path.getsize(out_mp3), 300)
 
 
 if __name__ == "__main__":

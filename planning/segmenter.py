@@ -42,8 +42,10 @@ def segment_document(
     trial_mode: bool = False,
     min_slides_per_ep: int = 3,
     max_slides_per_ep: int = 5,
+    single_video: bool = False,
+    max_single_slides: int = 24,
 ) -> List[List[DocumentSection]]:
-  """Group ParsedDocument sections into ordered episodes of 3-5 scenes."""
+  """Group ParsedDocument sections into ordered episodes (or 1 unified episode when single_video=True)."""
   sections = [s for s in doc.sections if (s.content.strip() or s.bullets)]
   if not sections:
     return []
@@ -53,6 +55,11 @@ def segment_document(
     if len(sample) == 1:
       sample = _split_single_section_into_scenes(sample[0], target_scenes=3)
     return [sample[:4]]
+
+  if single_video:
+    if len(sections) == 1:
+      sections = _split_single_section_into_scenes(sections[0], target_scenes=max(min_slides_per_ep, 3))
+    return [sections[: max(1, int(max_single_slides))]]
 
   if doc.has_explicit_episodes:
     grouped: List[List[DocumentSection]] = []

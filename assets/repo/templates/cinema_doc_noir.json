@@ -1,0 +1,13 @@
+{
+  "template_id": "cinema_doc_noir",
+  "name_ar": "وثائقي / فيلم سينمائي (Teal & Orange)",
+  "name_en": "Cinema Documentary Film",
+  "mode_keys": ["cinema"],
+  "theme_id": "warm_cinema",
+  "default_shot_sequence": ["broll_fullscreen", "wide_stage", "close_up_speaker"],
+  "transition_style": "dissolve",
+  "card_style": "cinema_bar",
+  "caption_style": "cinema",
+  "fps_hint": 24,
+  "post_fx": ["lut", "vignette", "film_grain"]
+}

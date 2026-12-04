@@ -37,6 +37,20 @@ class TestConfigAndFfmpegErrors(unittest.TestCase):
         _run_ffmpeg(["ffmpeg", "-y", "-i", missing_in, out_mp4], context="unit_test_fail")
       self.assertTrue(ctx.exception.stderr)
 
+  def test_load_local_env_respects_precedence(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      with open(os.path.join(tmp, ".env"), "w", encoding="utf-8") as ef:
+        ef.write('# comment\nGROQ_API_KEY=gsk_from_dotenv\nexport GROQ_MODEL="custom-model"\n')
+
+      with mock.patch.dict(os.environ, {}, clear=True):
+        config.load_local_env(tmp)
+        self.assertEqual(os.environ.get("GROQ_API_KEY"), "gsk_from_dotenv")
+        self.assertEqual(os.environ.get("GROQ_MODEL"), "custom-model")
+
+      with mock.patch.dict(os.environ, {"GROQ_API_KEY": "gsk_from_env"}, clear=True):
+        config.load_local_env(tmp)
+        self.assertEqual(os.environ.get("GROQ_API_KEY"), "gsk_from_env")
+
 
 if __name__ == "__main__":
   unittest.main()

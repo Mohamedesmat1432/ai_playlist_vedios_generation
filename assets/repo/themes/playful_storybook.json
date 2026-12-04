@@ -1,0 +1,18 @@
+{
+  "theme_id": "playful_storybook",
+  "name_ar": "عالم القصص الكرتوني",
+  "name_en": "Playful Storybook",
+  "bg_top": [18, 16, 44],
+  "bg_bot": [34, 26, 74],
+  "card_bg": [26, 22, 56],
+  "card_border": [68, 56, 120],
+  "accent": [167, 139, 250],
+  "accent_soft": [44, 32, 84],
+  "tip_bg": [34, 24, 68],
+  "tip_text": [221, 214, 254],
+  "card_style": "solid",
+  "bg_theme": "storybook",
+  "lut_file": "",
+  "vignette_strength": 0.16,
+  "grain_strength": 0.0
+}

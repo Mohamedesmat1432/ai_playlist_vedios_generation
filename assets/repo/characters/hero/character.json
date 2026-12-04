@@ -1,0 +1,10 @@
+{
+  "character_id": "hero",
+  "name_ar": "الراوي (3D بشري)",
+  "name_en": "Story Host (3D Human)",
+  "backend": "talking_head",
+  "ar_voice": "ar-AE-HamdanNeural",
+  "en_voice": "en-GB-RyanNeural",
+  "style_seed": 208,
+  "portrait_file": "portrait.png"
+}

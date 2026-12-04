@@ -104,6 +104,47 @@ class TestApiAndSubtitles(unittest.TestCase):
       svc.cancel_job(job_id)
       self.assertEqual(svc.get_job(job_id)["status"], "cancelled")
 
+  def test_api_containment_duplicate_guard_metrics_and_xss_escape(self):
+    from assets.repo import ThemeSpec  # noqa: E402
+    from ui.studio_panels import build_theme_swatch_html  # noqa: E402
+    from video.ffmpeg_utils import run_ffmpeg  # noqa: E402
+
+    with tempfile.TemporaryDirectory() as tmp:
+      svc = StudioService(db_path=os.path.join(tmp, "sec.db"))
+      plan = {"schema_version": 2, "playlist_title": "Sec", "lessons": []}
+
+      with self.assertRaises(PermissionError):
+        svc.submit_job(
+            "sec_proj",
+            plan,
+            render_options={"project_dir": "/etc"},
+            auto_start_worker=False,
+            strict_output_root=True,
+        )
+
+      first = svc.submit_job("dup_proj", plan, render_options={"project_dir": tmp}, auto_start_worker=False)
+      self.assertEqual(first["status"], "queued")
+      with self.assertRaises(FileExistsError):
+        svc.submit_job("dup_proj", plan, render_options={"project_dir": tmp}, auto_start_worker=False)
+
+      forced = svc.submit_job(
+          "dup_proj", plan, render_options={"project_dir": tmp}, auto_start_worker=False, force_new=True
+      )
+      self.assertNotEqual(forced["job_id"], first["job_id"])
+      m = svc.metrics()
+      self.assertGreaterEqual(m["jobs"]["queued"], 2)
+
+    html_swatch = build_theme_swatch_html(ThemeSpec(theme_id="x", name_ar="<script>alert(1)</script>", name_en="X"))
+    self.assertNotIn("<script>", html_swatch)
+    self.assertIn("&lt;script&gt;", html_swatch)
+
+    with self.assertRaises(RuntimeError):
+      run_ffmpeg(
+          ["python3", "-c", "import time; time.sleep(2)"],
+          context="timeout_test",
+          timeout=1,
+      )
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -1,0 +1,13 @@
+{
+  "template_id": "course_pro_dark",
+  "name_ar": "كورس احترافي داكن (Studio Glass)",
+  "name_en": "Pro Course Studio Dark",
+  "mode_keys": ["course", "educational"],
+  "theme_id": "midnight_studio",
+  "default_shot_sequence": ["wide_stage", "split_screen", "diagram_focus"],
+  "transition_style": "smooth",
+  "card_style": "glass",
+  "caption_style": "standard",
+  "fps_hint": 30,
+  "post_fx": ["vignette", "lut"]
+}

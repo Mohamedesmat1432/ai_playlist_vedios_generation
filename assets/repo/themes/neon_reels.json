@@ -1,0 +1,18 @@
+{
+  "theme_id": "neon_reels",
+  "name_ar": "نيون ريلز حركي",
+  "name_en": "Neon Reels Pop",
+  "bg_top": [14, 12, 28],
+  "bg_bot": [28, 18, 46],
+  "card_bg": [22, 16, 40],
+  "card_border": [92, 42, 88],
+  "accent": [251, 113, 133],
+  "accent_soft": [72, 26, 44],
+  "tip_bg": [54, 20, 36],
+  "tip_text": [254, 205, 211],
+  "card_style": "neon",
+  "bg_theme": "studio",
+  "lut_file": "vibrant_reels.cube",
+  "vignette_strength": 0.24,
+  "grain_strength": 0.0
+}

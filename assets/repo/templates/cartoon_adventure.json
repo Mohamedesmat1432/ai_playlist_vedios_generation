@@ -1,0 +1,13 @@
+{
+  "template_id": "cartoon_adventure",
+  "name_ar": "مغامرة كرتونية تفاعلية (Storybook)",
+  "name_en": "Cartoon Adventure Stage",
+  "mode_keys": ["cartoon"],
+  "theme_id": "playful_storybook",
+  "default_shot_sequence": ["wide_stage", "close_up_speaker", "split_screen"],
+  "transition_style": "playful",
+  "card_style": "solid",
+  "caption_style": "standard",
+  "fps_hint": 30,
+  "post_fx": ["vignette"]
+}

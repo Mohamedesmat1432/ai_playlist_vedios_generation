@@ -1,0 +1,18 @@
+{
+  "theme_id": "warm_cinema",
+  "name_ar": "سينما دافئة (Teal & Orange)",
+  "name_en": "Warm Cinema Teal & Orange",
+  "bg_top": [12, 16, 26],
+  "bg_bot": [24, 22, 32],
+  "card_bg": [16, 20, 30],
+  "card_border": [74, 54, 36],
+  "accent": [251, 191, 36],
+  "accent_soft": [68, 48, 18],
+  "tip_bg": [44, 32, 16],
+  "tip_text": [253, 230, 138],
+  "card_style": "cinema_bar",
+  "bg_theme": "cinema_night",
+  "lut_file": "teal_orange.cube",
+  "vignette_strength": 0.34,
+  "grain_strength": 0.03
+}

@@ -1,0 +1,10 @@
+{
+  "character_id": "student",
+  "name_ar": "المتعلّم (3D بشري)",
+  "name_en": "Learner (3D Human)",
+  "backend": "talking_head",
+  "ar_voice": "ar-EG-ShakirNeural",
+  "en_voice": "en-US-GuyNeural",
+  "style_seed": 214,
+  "portrait_file": "portrait.png"
+}

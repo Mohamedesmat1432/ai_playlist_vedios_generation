@@ -1,7 +1,7 @@
 """Pluggable planner protocol and request contract."""
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Protocol
+from typing import Any, Dict, Optional, Protocol, Tuple
 
 from engine.events import ProgressCallback
 from ingest.document_parser import ParsedDocument
@@ -21,6 +21,12 @@ class PlanRequest:
   title: str = "AI_Playlist"
   tts_rate: str = "+0%"
   source_type: str = "text"
+  min_duration_sec: Optional[int] = None
+  max_duration_sec: Optional[int] = None
+  single_video: bool = False
+  canvas_size: Tuple[int, int] = (1280, 720)
+  enable_characters: bool = True
+  avatar_override: Optional[str] = None
 
 
 class BasePlanner(Protocol):

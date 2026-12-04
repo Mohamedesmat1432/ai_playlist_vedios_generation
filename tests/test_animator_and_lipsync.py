@@ -164,6 +164,69 @@ class TestAnimatorCastAndManim(unittest.TestCase):
       mp4s = [f for f in os.listdir(tmp) if f.startswith("Lesson_") and f.endswith(".mp4")]
       self.assertEqual(len(mp4s), 1)
 
+  def test_custom_avatar_generation_preview_and_slide_usage(self):
+    from io import BytesIO
+    from PIL import Image
+    from visuals.actors_rig import (
+        CUSTOM_AVATAR_PREFIX,
+        DEFAULT_AVATAR_IDS,
+        generate_avatar_from_image,
+        get_avatar_preview_bytes,
+        get_character_sprite,
+    )
+    from visuals.layouts import draw_content_slide, draw_intro_outro_slide
+
+    for cid in DEFAULT_AVATAR_IDS:
+      preview = get_avatar_preview_bytes(cid, size=64)
+      self.assertTrue(preview.startswith(b"\x89PNG"))
+
+    with tempfile.TemporaryDirectory() as tmp:
+      buf = BytesIO()
+      Image.new("RGB", (320, 240), (70, 130, 180)).save(buf, format="JPEG")
+      av_path = os.path.join(tmp, "me.png")
+      out_path = generate_avatar_from_image(buf.getvalue(), av_path, size=128)
+      self.assertTrue(os.path.exists(out_path))
+
+      char_id = f"{CUSTOM_AVATAR_PREFIX}{out_path}"
+      sp_quiet = get_character_sprite(char_id, "explaining", (56, 189, 248), (14, 48, 78), size=96, mouth_state=0)
+      sp_talk = get_character_sprite(char_id, "explaining", (56, 189, 248), (14, 48, 78), size=96, mouth_state=2)
+      self.assertEqual(sp_quiet.mode, "RGBA")
+      self.assertEqual(sp_quiet.size, (96, 96))
+      # Corners outside circular mask remain transparent
+      self.assertEqual(sp_quiet.getpixel((0, 0))[3], 0)
+      self.assertNotEqual(sp_quiet.tobytes(), sp_talk.tobytes())
+
+      intro_png = os.path.join(tmp, "intro.png")
+      slide_png = os.path.join(tmp, "slide.png")
+      draw_intro_outro_slide("Demo", "Lesson 1", 1, 1, intro_png, canvas_size=(640, 360), enable_characters=True, character_override=char_id)
+      draw_content_slide("Demo", "Topic", ["Point 1"], None, slide_png, 1, 1, canvas_size=(640, 360), character=char_id)
+      self.assertTrue(os.path.exists(intro_png))
+      self.assertTrue(os.path.exists(slide_png))
+
+  def test_3d_actor_pack_lipsync_blink_and_slide_with_found_image(self):
+    from PIL import Image
+    from visuals.actors_rig import DEFAULT_AVATAR_IDS, get_character_sprite
+    from visuals.layouts import draw_content_slide
+
+    for cid in DEFAULT_AVATAR_IDS:
+      s0 = get_character_sprite(cid, "explaining", (56, 189, 248), (14, 48, 78), size=128, mouth_state=0, blink=False)
+      s2 = get_character_sprite(cid, "explaining", (56, 189, 248), (14, 48, 78), size=128, mouth_state=2, blink=False)
+      sb = get_character_sprite(cid, "explaining", (56, 189, 248), (14, 48, 78), size=128, mouth_state=0, blink=True)
+      self.assertNotEqual(s0.tobytes(), s2.tobytes())
+      self.assertNotEqual(s0.tobytes(), sb.tobytes())
+
+    with tempfile.TemporaryDirectory() as tmp:
+      illus = os.path.join(tmp, "topic.jpg")
+      Image.new("RGB", (800, 600), (45, 95, 145)).save(illus)
+      out_slide = os.path.join(tmp, "slide_with_img_and_3d.png")
+      actor_meta = draw_content_slide(
+          "Demo", "Topic", ["Point 1", "Point 2"], illus, out_slide, 1, 1,
+          canvas_size=(1280, 720), character="teacher", skip_actor_overlay=True,
+      )
+      self.assertTrue(os.path.exists(out_slide))
+      self.assertIsNotNone(actor_meta)
+      self.assertEqual(actor_meta[3], "teacher")
+
 
 if __name__ == "__main__":
   unittest.main()

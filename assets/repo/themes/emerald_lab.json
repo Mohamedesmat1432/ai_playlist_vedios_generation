@@ -1,0 +1,18 @@
+{
+  "theme_id": "emerald_lab",
+  "name_ar": "مختبر الزمرد العلمي",
+  "name_en": "Emerald Lab",
+  "bg_top": [10, 24, 30],
+  "bg_bot": [16, 40, 48],
+  "card_bg": [14, 32, 40],
+  "card_border": [28, 64, 72],
+  "accent": [52, 211, 153],
+  "accent_soft": [14, 58, 48],
+  "tip_bg": [12, 46, 42],
+  "tip_text": [167, 243, 208],
+  "card_style": "glass",
+  "bg_theme": "lab",
+  "lut_file": "clean_studio.cube",
+  "vignette_strength": 0.20,
+  "grain_strength": 0.0
+}

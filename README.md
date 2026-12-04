@@ -47,6 +47,22 @@ streamlit run app.py
 
 Then open the local URL printed by Streamlit.
 
+## Open from Mobile / Local Network
+
+[`.streamlit/config.toml`](.streamlit/config.toml) configures Streamlit to listen on `0.0.0.0:8501` by default so other devices on your Wi-Fi can connect:
+
+1. Ensure your computer and phone are on the **same Wi-Fi network** (not mobile data, and without client isolation / VPN blocking LAN traffic).
+2. Start the app:
+   ```bash
+   streamlit run app.py
+   ```
+3. Find your computer's local IP address (`hostname -I` on Linux, `ipconfig` on Windows) and open `http://<YOUR_PC_IP>:8501` in your mobile browser (do **not** use `localhost` or `127.0.0.1` on the phone).
+4. On Ubuntu/Debian, allow port `8501` if `ufw` is active:
+   ```bash
+   sudo ufw allow 8501/tcp
+   ```
+5. If accessing through a reverse proxy or tunnel (e.g., ngrok or Cloudflare Tunnel) and the page stalls on loading, pass `--server.enableCORS=false --server.enableXsrfProtection=false`. If using the optional FastAPI server (`api/server.py`), start `uvicorn` with `--host 0.0.0.0`.
+
 ## Windows
 
 1. Install Python 3.10+.

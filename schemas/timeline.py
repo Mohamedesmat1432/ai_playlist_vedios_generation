@@ -37,6 +37,7 @@ class SubtitleCue:
   text: str
   speaker: str = ""
   is_rtl: bool = False
+  words: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass

@@ -1,0 +1,18 @@
+{
+  "theme_id": "midnight_studio",
+  "name_ar": "استوديو منتصف الليل",
+  "name_en": "Midnight Studio",
+  "bg_top": [11, 18, 36],
+  "bg_bot": [19, 32, 62],
+  "card_bg": [16, 27, 52],
+  "card_border": [35, 52, 86],
+  "accent": [56, 189, 248],
+  "accent_soft": [14, 48, 78],
+  "tip_bg": [12, 38, 60],
+  "tip_text": [186, 230, 253],
+  "card_style": "glass",
+  "bg_theme": "studio",
+  "lut_file": "clean_studio.cube",
+  "vignette_strength": 0.22,
+  "grain_strength": 0.0
+}

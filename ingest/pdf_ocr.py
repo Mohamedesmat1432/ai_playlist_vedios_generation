@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import io
+import json
 import os
 import re
 import tempfile
@@ -210,6 +211,13 @@ def extract_pdf_figures(
           continue
   finally:
     doc.close()
+  if figures:
+    try:
+      manifest_p = os.path.join(out_dir, "figures_manifest.json")
+      with open(manifest_p, "w", encoding="utf-8") as mf:
+        json.dump(figures, mf, ensure_ascii=False, indent=2)
+    except OSError:
+      pass
   return figures
 
 

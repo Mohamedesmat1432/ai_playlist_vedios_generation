@@ -15,6 +15,10 @@ class CastMember:
   en_voice: str
   role: str = "presenter"
   default_mood: str = "explaining"
+  character_pack_id: str = ""
+  backend: str = "auto"  # "auto" | "puppet_2d" | "prebaked_3d" | "talking_head" | "actor_rig"
+  style_seed: int = 101
+  portrait_path: str = ""
 
 
 DEFAULT_CAST: Dict[str, CastMember] = {
@@ -53,6 +57,17 @@ DEFAULT_CAST: Dict[str, CastMember] = {
         en_voice="en-GB-SoniaNeural",
         role="narrator",
         default_mood="happy",
+    ),
+    "presenter_f": CastMember(
+        character_id="presenter_f",
+        display_name_ar="المقدّمة",
+        display_name_en="Presenter",
+        ar_voice="ar-EG-SalmaNeural",
+        en_voice="en-US-AriaNeural",
+        role="presenter",
+        default_mood="explaining",
+        character_pack_id="presenter_f",
+        backend="talking_head",
     ),
 }
 

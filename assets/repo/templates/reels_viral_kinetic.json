@@ -1,0 +1,13 @@
+{
+  "template_id": "reels_viral_kinetic",
+  "name_ar": "ريلز وشورتس حركي سريع (Kinetic Karaoke)",
+  "name_en": "Viral Reels & Shorts Kinetic",
+  "mode_keys": ["shorts"],
+  "theme_id": "neon_reels",
+  "default_shot_sequence": ["reels_kinetic", "broll_fullscreen", "close_up_speaker"],
+  "transition_style": "whip",
+  "card_style": "neon",
+  "caption_style": "karaoke",
+  "fps_hint": 30,
+  "post_fx": ["lut", "vignette"]
+}

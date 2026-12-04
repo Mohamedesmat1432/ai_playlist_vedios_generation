@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import zipfile
 
+from assets.repo import StudioRepository
+from audio.sfx_engine import plan_sfx_events, render_sfx_track_wav
 from audio.tts_router import get_audio_duration
 from config import get_logger
 from schemas.plan import VIDEO_QUALITY_PRESETS
@@ -22,30 +24,46 @@ _LOGGER = get_logger("video.master")
 
 
 def ensure_bg_music_wav(project_dir: str, bgm_mood: str = "calm") -> str:
-  """Generate a mood-tailored 16s loopable royalty-free ambient pad WAV once per project."""
+  """Prepare a mood-tailored loopable royalty-free BGM WAV from CC0 repo tracks or local synth pad."""
   mood = bgm_mood if bgm_mood in ("calm", "upbeat", "cinematic") else "calm"
   bg_wav = os.path.join(project_dir, f"_bg_pad_{mood}.wav")
   if os.path.exists(bg_wav) and os.path.getsize(bg_wav) > 1000:
     return bg_wav
 
+  repo_tracks = StudioRepository().list_bgm_tracks(mood)
+  if repo_tracks:
+    try:
+      _run_ffmpeg(
+          [
+              "ffmpeg", "-y", "-i", repo_tracks[0],
+              "-af", "aformat=sample_rates=44100:channel_layouts=stereo,volume=0.32,afade=t=in:st=0:d=0.6",
+              "-c:a", "pcm_s16le", bg_wav,
+          ],
+          context=f"ensure_bg_music_wav_repo({mood})",
+      )
+      if os.path.exists(bg_wav) and os.path.getsize(bg_wav) > 1000:
+        return bg_wav
+    except Exception:
+      pass
+
   if mood == "cinematic":
     expr = (
-        "aevalsrc=0.014*((0.4+0.6*sin(2*PI*0.18*t))*(sin(2*PI*98.00*t)+0.8*sin(2*PI*146.83*t)"
-        "+0.6*sin(2*PI*196.00*t)+0.4*sin(2*PI*220.00*t))/4):s=44100:d=16"
+        "aevalsrc=0.008*((0.55+0.45*sin(2*PI*0.14*t))*(sin(2*PI*110.00*t)+0.7*sin(2*PI*164.81*t)"
+        "+0.5*sin(2*PI*220.00*t)+0.35*sin(2*PI*261.63*t))/4):s=44100:d=16"
     )
-    lp = "lowpass=f=650"
+    lp = "lowpass=f=480,aecho=0.6:0.7:45|90:0.25|0.18"
   elif mood == "upbeat":
     expr = (
-        "aevalsrc=0.011*((0.5+0.5*sin(2*PI*1.0*t))*(sin(2*PI*196.00*t)+0.7*sin(2*PI*246.94*t)"
-        "+0.6*sin(2*PI*293.66*t)+0.5*sin(2*PI*392.00*t))/4):s=44100:d=16"
+        "aevalsrc=0.007*((0.6+0.4*sin(2*PI*0.5*t))*(sin(2*PI*174.61*t)+0.65*sin(2*PI*220.00*t)"
+        "+0.55*sin(2*PI*261.63*t)+0.4*sin(2*PI*329.63*t))/4):s=44100:d=16"
     )
-    lp = "lowpass=f=1000"
+    lp = "lowpass=f=680,aecho=0.6:0.7:35|70:0.22|0.15"
   else:
     expr = (
-        "aevalsrc=0.012*((0.5+0.5*sin(2*PI*0.25*t))*(sin(2*PI*130.81*t)+0.7*sin(2*PI*164.81*t)"
-        "+0.6*sin(2*PI*196.00*t)+0.5*sin(2*PI*246.94*t))/4):s=44100:d=16"
+        "aevalsrc=0.008*((0.6+0.4*sin(2*PI*0.18*t))*(sin(2*PI*130.81*t)+0.65*sin(2*PI*164.81*t)"
+        "+0.5*sin(2*PI*196.00*t)+0.35*sin(2*PI*246.94*t))/4):s=44100:d=16"
     )
-    lp = "lowpass=f=800"
+    lp = "lowpass=f=520,aecho=0.6:0.7:40|80:0.25|0.18"
 
   _run_ffmpeg(
       [
@@ -68,7 +86,8 @@ def _encode_slide_segment(args):
   (
       idx, frames, aud_p, dur, seg_mkv, fps, preset, crf, seg_dur,
       rtl, is_hero, is_dlg, cam_motion, actor_meta, use_motion_pipe,
-      ffmpeg_threads, media_source, canvas_size, cached_seg_path, manim_clip
+      ffmpeg_threads, media_source, canvas_size, cached_seg_path, manim_clip,
+      fx_opts,
   ) = args
   frames = list(frames) if isinstance(frames, (list, tuple)) else [frames]
   n_frames = max(6, round(seg_dur * fps))
@@ -108,12 +127,23 @@ def _encode_slide_segment(args):
     )
     return idx, seg_mkv, exact_dur
 
-  # Fast OpenCV+NumPy raw pipe path (camera motion + multi-actor lip-sync + blinking + Manim PiP)
+  # Fast OpenCV+NumPy raw pipe path (camera motion + multi-actor lip-sync + blinking + Manim PiP + Post-FX)
   if use_motion_pipe and HAS_OPENCV_PIPE and not (is_hero and len(frames) == 2):
+    opts = fx_opts or {}
     if encode_animated_segment_pipe(
         idx, frames, aud_p, dur, seg_mkv, fps, preset, crf, exact_dur, n_frames, pad_sec,
         camera_motion=cam_motion, actor_meta=actor_meta, ffmpeg_threads=ffmpeg_threads,
         manim_clip=manim_clip,
+        theme_spec=opts.get("theme_spec"),
+        post_fx=opts.get("post_fx"),
+        broll_video_path=opts.get("broll_video_path"),
+        lower_third_rgba=opts.get("lower_third_rgba"),
+        extra_layers=opts.get("extra_layers"),
+        rtl=rtl,
+        shot_type=opts.get("shot_type", "auto"),
+        word_timings=opts.get("word_timings"),
+        talking_head_clip=opts.get("talking_head_clip"),
+        is_fullbleed=bool(opts.get("is_fullbleed", False)),
     ):
       return idx, seg_mkv, exact_dur
 
@@ -221,6 +251,10 @@ def build_video_ffmpeg_direct(
     lesson_concurrency=3,
     canvas_size=(1280, 720),
     segment_cache_hooks=None,
+    enable_sfx=True,
+    slide_sfx_cues=None,
+    segment_fx_opts=None,
+    ass_subtitles_path=None,
 ):
   """Assemble slide/video segments with hierarchical xfade + ducked BGM + audio polish."""
   os.makedirs(temp_dir, exist_ok=True)
@@ -228,6 +262,7 @@ def build_video_ffmpeg_direct(
       quality_preset, VIDEO_QUALITY_PRESETS["متوازن (جودة عالية + سرعة ممتازة)"]
   )
   fps, preset, crf = q_cfg["fps"], q_cfg["preset"], q_cfg["crf"]
+  tune = q_cfg.get("tune")
   is_ultra_fast = (preset == "ultrafast")
   use_xfade_merge = (len(slide_pairs) >= 2) and (not is_ultra_fast)
   t_trans = round(0.40 * fps) / fps
@@ -256,14 +291,16 @@ def build_video_ffmpeg_direct(
       frames, aud_p = pair
       dur = get_audio_duration(aud_p)
     tail_pad = min(t_trans, dur * 0.40) if (use_xfade_merge and idx < total_segs - 1) else 0.0
-    n_frames = max(6, round((dur + tail_pad) * fps))
-    seg_dur = n_frames / fps
     cached_seg_path = segment_cache_hooks[idx][0] if (segment_cache_hooks and idx < len(segment_cache_hooks)) else None
+    fx_opts = segment_fx_opts[idx] if (segment_fx_opts and idx < len(segment_fx_opts)) else None
+    extra_hold = float((fx_opts or {}).get("extra_hold_sec") or 0.0)
+    n_frames = max(6, round((dur + tail_pad + extra_hold) * fps))
+    seg_dur = n_frames / fps
     tasks.append((
         idx, frames, aud_p, dur, os.path.join(temp_dir, f"seg_{idx:03d}.mkv"),
         fps, seg_preset, seg_crf, seg_dur, rtl, is_hero, is_dlg,
         cam_motion, actor_meta, use_motion_pipe, ffmpeg_threads,
-        media_src, canvas_size, cached_seg_path, manim_clip,
+        media_src, canvas_size, cached_seg_path, manim_clip, fx_opts,
     ))
 
   with ThreadPoolExecutor(max_workers=max_seg_workers) as seg_pool:
@@ -280,9 +317,16 @@ def build_video_ffmpeg_direct(
           store_fn(seg_mkv, seg_dur)
 
   speech_filter = (
-      "highpass=f=80,acompressor=threshold=-20dB:ratio=3:attack=5:release=100,alimiter=limit=0.95"
+      "highpass=f=80,acompressor=threshold=-20dB:ratio=3:attack=5:release=100,"
+      "loudnorm=I=-14:TP=-1.5:LRA=11,alimiter=limit=0.95"
   )
   has_music = bool(add_music and bg_wav_path and os.path.exists(bg_wav_path))
+  sfx_wav_path = None
+  if enable_sfx and len(seg_durs) >= 1 and (len(seg_durs) >= 2 or slide_sfx_cues):
+    sfx_events = plan_sfx_events(seg_durs, slide_cues_per_seg=slide_sfx_cues, t_trans=t_trans)
+    if sfx_events:
+      total_approx = max(0.5, sum(seg_durs) - max(0, len(seg_durs) - 1) * t_trans * 0.5)
+      sfx_wav_path = render_sfx_track_wav(sfx_events, total_approx, os.path.join(temp_dir, "_sfx_track.wav"))
 
   if use_xfade_merge:
     merge_segments_hierarchical_xfade(
@@ -298,7 +342,12 @@ def build_video_ffmpeg_direct(
         has_music=has_music,
         bg_wav_path=bg_wav_path,
         speech_filter=speech_filter,
+        tune=tune,
+        sfx_wav_path=sfx_wav_path,
+        ass_subtitles_path=ass_subtitles_path,
     )
+    if sfx_wav_path and os.path.exists(sfx_wav_path):
+      os.remove(sfx_wav_path)
     for seg in segment_files:
       if os.path.exists(seg):
         os.remove(seg)
@@ -315,18 +364,42 @@ def build_video_ffmpeg_direct(
       context="final_concat_demux",
   )
 
+  has_ass = bool(ass_subtitles_path and os.path.isfile(ass_subtitles_path))
+  if has_ass:
+    escaped_ass = ass_subtitles_path.replace("\\", "/").replace(":", "\\:")
+    enc = detect_hardware_encoder()
+    cpu_cnt = os.cpu_count() or 4
+    final_threads = max(1, cpu_cnt - 1) if cpu_cnt <= 4 else 0
+    v_out_args = get_video_encode_args(enc, preset, crf, threads=final_threads if enc == "libx264" else None, tune=tune)
+    v_map_filters = [f"[0:v]ass='{escaped_ass}'[vout]"]
+    v_map_label = "[vout]"
+  else:
+    v_out_args = ["-c:v", "copy"]
+    v_map_filters = []
+    v_map_label = "0:v"
+
   if has_music:
+    fc = v_map_filters + [build_ducked_audio_mix_filter("[0:a]", 1, speech_filter, use_ducking=True)]
     cmd_final = [
         "ffmpeg", "-y", "-i", merged_raw, "-stream_loop", "-1", "-i", bg_wav_path,
-        "-filter_complex",
-        build_ducked_audio_mix_filter("[0:a]", 1, speech_filter, use_ducking=True),
-        "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+        "-filter_complex", ";".join(fc),
+        "-map", v_map_label, "-map", "[aout]", *v_out_args,
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart",
+        output_mp4,
+    ]
+  elif has_ass:
+    fc = v_map_filters + [f"[0:a]{speech_filter},aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[aout]"]
+    cmd_final = [
+        "ffmpeg", "-y", "-i", merged_raw,
+        "-filter_complex", ";".join(fc),
+        "-map", "[vout]", "-map", "[aout]", *v_out_args,
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart",
         output_mp4,
     ]
   else:
     cmd_final = [
         "ffmpeg", "-y", "-i", merged_raw, "-af", speech_filter,
-        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart",
         output_mp4,
     ]
 

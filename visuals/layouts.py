@@ -3,11 +3,18 @@
 from functools import lru_cache
 import json
 import os
+from typing import Optional
 
 from PIL import Image, ImageDraw
 
 from schemas.plan import CONTENT_MODES
-from visuals.actors_rig import CHAR_LABELS_AR, CHAR_LABELS_EN, CHARACTER_PROFILES, paste_character
+from visuals.actors_rig import (
+    CHAR_LABELS_AR,
+    CHAR_LABELS_EN,
+    CHARACTER_PROFILES,
+    CUSTOM_AVATAR_PREFIX,
+    paste_character,
+)
 from visuals.backgrounds import render_themed_background, resolve_background_theme
 from visuals.diagrams import render_diagram_image
 from visuals.image_fetcher import prepare_cinema_backdrop, prepare_framed_image
@@ -133,6 +140,10 @@ def draw_cartoon_mascot(draw, cx, cy, r, accent_rgb, soft_rgb, mood=0, img=None,
 def resolve_slide_character(character, mode_key, slide_idx):
   if character == "none":
     return "none"
+  if isinstance(character, str) and character.startswith(CUSTOM_AVATAR_PREFIX):
+    custom_p = character[len(CUSTOM_AVATAR_PREFIX) :]
+    if custom_p and os.path.isfile(custom_p):
+      return character
   if character in CHARACTER_PROFILES:
     return character
   defaults = {
@@ -168,6 +179,7 @@ def draw_intro_outro_slide(
     content_mode="كورس احترافي (Course)",
     enable_characters=True,
     stage="full",
+    character_override=None,
 ):
   W, H = canvas_size
   is_vertical = H > W
@@ -202,7 +214,11 @@ def draw_intro_outro_slide(
       draw, lesson_title, t_font, W - (110 if is_vertical else 200), rtl=ar
   )[: (3 if is_vertical else 2)]
 
-  intro_char = resolve_slide_character("auto", mode_key, lesson_num) if enable_characters else "none"
+  intro_char = (
+      resolve_slide_character(character_override or "auto", mode_key, lesson_num)
+      if enable_characters
+      else "none"
+  )
   show_actor = intro_char != "none"
   if show_actor:
     paste_character(
@@ -322,26 +338,37 @@ def _render_cards_or_steps(
     is_active = (visible_bullets is not None) and (b_idx == shown_count - 1) and (not show_tip or not has_tip)
     line_ar = is_arabic(bullet) or ar
     lines = wrap_text_by_width(draw, bullet, b_font, max_text_w, rtl=line_ar)
-    row_h = max(46, len(lines) * line_step + 12)
-    if y + row_h > card_bottom - 10:
+    row_h = max(54, len(lines) * line_step + 18)
+    if y + row_h > card_bottom - 6:
       break
 
-    if is_active or as_steps:
-      row_fill = pal["accent_soft"] if is_active else (pal["bg_top"][0] + 6, pal["bg_top"][1] + 8, pal["bg_top"][2] + 12)
-      row_outline = pal["accent"] if is_active else pal["card_border"]
+    row_fill = pal["accent_soft"] if is_active else pal["card_bg"]
+    row_outline = pal["accent"] if is_active else pal["card_border"]
+    draw.rounded_rectangle(
+        [(card_left + 10, y - 2), (card_right - 10, y + row_h - 2)],
+        radius=14,
+        fill=(6, 10, 20),
+    )
+    draw.rounded_rectangle(
+        [(card_left + 6, y - 6), (card_right - 14, y + row_h - 6)],
+        radius=14,
+        fill=row_fill,
+        outline=row_outline,
+        width=2 if is_active else 1,
+    )
+    if is_active:
+      bar_x = (card_right - 20) if line_ar else (card_left + 10)
       draw.rounded_rectangle(
-          [(card_left + 16, y - 4), (card_right - 16, y + row_h - 4)],
-          radius=12,
-          fill=row_fill,
-          outline=row_outline,
-          width=2 if is_active else 1,
+          [(bar_x, y + 4), (bar_x + 4, y + row_h - 16)],
+          radius=2,
+          fill=pal["accent"],
       )
 
     num_str = str(b_idx + 1)
-    num_x = (card_right - 50) if line_ar else (card_left + 22)
-    badge_centers.append((num_x + 14, y + 3, y + 31))
+    num_x = (card_right - 56) if line_ar else (card_left + 22)
+    badge_centers.append((num_x + 14, y + 5, y + 33))
     draw.rounded_rectangle(
-        [(num_x, y + 3), (num_x + 28, y + 31)],
+        [(num_x, y + 5), (num_x + 28, y + 33)],
         radius=14 if as_steps else 8,
         fill=pal["accent"] if is_active else pal["accent_soft"],
         outline=pal["accent"],
@@ -351,7 +378,7 @@ def _render_cards_or_steps(
     draw_text_aligned(
         draw,
         num_x + 14,
-        (y + 3) + (28 - nh) / 2 - ny0,
+        (y + 5) + (28 - nh) / 2 - ny0,
         num_str,
         m_font,
         (10, 15, 28) if is_active else pal["tip_text"],
@@ -360,19 +387,20 @@ def _render_cards_or_steps(
     )
 
     txt_color = (255, 255, 255) if is_active else (226, 232, 240)
+    ty_row = y + 4
     for line in lines:
       draw_text_aligned(
           draw,
-          card_right - 68 if line_ar else card_left + 68,
-          y + 2,
+          card_right - 72 if line_ar else card_left + 66,
+          ty_row,
           line,
           b_font,
           txt_color,
           align="right" if line_ar else "left",
           rtl=line_ar,
       )
-      y += line_step
-    y += 18 if is_vertical else 14
+      ty_row += line_step
+    y += row_h + (16 if is_vertical else 12)
 
   if as_steps and len(badge_centers) >= 2:
     for (cx1, _, yb1), (cx2, yt2, _) in zip(badge_centers, badge_centers[1:]):
@@ -523,6 +551,9 @@ def _draw_cinema_slide(
     H,
     pal,
     mode_cfg,
+    character="none",
+    mood="explaining",
+    skip_actor_overlay=False,
 ):
   """Render widescreen atmospheric cinema scene with letterbox bars & dramatic narration card."""
   is_vertical = H > W
@@ -537,28 +568,39 @@ def _draw_cinema_slide(
 
   t_font, b_font, m_font = get_fonts(
       title_size=34 if is_vertical else 38,
-      body_size=26 if is_vertical else 27,
+      body_size=26 if is_vertical else 26,
       meta_size=18,
   )
-  bar_h = 56 if not is_vertical else 40
+  bar_h = 44 if not is_vertical else 36
   draw.rectangle([(0, 0), (W, bar_h)], fill=(5, 7, 14))
   draw.rectangle([(0, H - bar_h), (W, H)], fill=(5, 7, 14))
   draw.rectangle([(0, 0), (int(W * (slide_idx / max(1, total_slides))), 4)], fill=pal["accent"])
 
-  margin_x = 40 if is_vertical else 72
+  margin_x = 40 if is_vertical else 68
   scene_lbl = f"{mode_cfg['badge_ar'] if ar else mode_cfg['badge_en']} {lesson_num or ''} • {slide_idx}/{total_slides}".strip()
-  draw_text_aligned(draw, margin_x if not ar else W - margin_x, 16 if not is_vertical else 10, scene_lbl, m_font, pal["tip_text"], align="right" if ar else "left", rtl=ar)
-  draw_text_aligned(draw, W - margin_x if not ar else margin_x, H - bar_h + 16, lesson_title, m_font, (148, 163, 184), align="left" if ar else "right", rtl=ar)
+  draw_text_aligned(draw, margin_x if not ar else W - margin_x, 12 if not is_vertical else 8, scene_lbl, m_font, pal["tip_text"], align="right" if ar else "left", rtl=ar)
+  draw_text_aligned(draw, W - margin_x if not ar else margin_x, H - bar_h + 10, lesson_title, m_font, (148, 163, 184), align="left" if ar else "right", rtl=ar)
 
-  # Narrative glass panel in lower third
+  # Compact translucent frosted glass panel in lower third so full-bleed imagery breathes
   shown_count = len(bullets) if visible_bullets is None else min(len(bullets), visible_bullets)
   active_text = " ".join(bullets[max(0, shown_count - 1):shown_count]) if bullets else slide_title
-  panel_top = H - bar_h - (270 if is_vertical else 225)
-  panel_bot = H - bar_h - 18
-  draw.rounded_rectangle([(margin_x, panel_top), (W - margin_x, panel_bot)], radius=18, fill=(10, 15, 28), outline=pal["accent"], width=2)
+  panel_h = 220 if is_vertical else 174
+  panel_top = H - bar_h - panel_h - 14
+  panel_bot = H - bar_h - 14
+  glass = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+  gd = ImageDraw.Draw(glass)
+  gd.rounded_rectangle(
+      [(margin_x, panel_top), (W - margin_x, panel_bot)],
+      radius=18,
+      fill=(8, 13, 26, 200),
+      outline=pal["accent"] + (210,),
+      width=2,
+  )
+  img = Image.alpha_composite(img.convert("RGBA"), glass).convert("RGB")
+  draw = ImageDraw.Draw(img)
 
   title_lines = wrap_text_by_width(draw, slide_title, t_font, W - margin_x * 2 - 48, rtl=ar)[:1]
-  y = panel_top + 16
+  y = panel_top + 14
   for tl in title_lines:
     draw_text_aligned(draw, W - margin_x - 24 if ar else margin_x + 24, y, tl, t_font, pal["accent"], align="right" if ar else "left", rtl=ar)
     y += 46
@@ -566,12 +608,32 @@ def _draw_cinema_slide(
   text_lines = wrap_text_by_width(draw, active_text, b_font, W - margin_x * 2 - 48, rtl=ar)[:2]
   for ln in text_lines:
     draw_text_aligned(draw, W - margin_x - 24 if ar else margin_x + 24, y, ln, b_font, (248, 250, 252), align="right" if ar else "left", rtl=ar)
-    y += 38
+    y += 36
 
   if pro_tip and show_tip:
-    draw_text_aligned(draw, W / 2, panel_bot - 34, pro_tip.strip(), m_font, pal["tip_text"], align="center", rtl=is_arabic(pro_tip) or ar)
+    draw_text_aligned(draw, W / 2, panel_bot - 32, pro_tip.strip(), m_font, pal["tip_text"], align="center", rtl=is_arabic(pro_tip) or ar)
+
+  actor_meta = None
+  if character and character != "none":
+    av_sz = 96 if is_vertical else 112
+    av_x = (margin_x + av_sz // 2) if ar else (W - margin_x - av_sz // 2)
+    av_y = bar_h + av_sz // 2 + 16
+    pose = (visible_bullets or 1) % 3
+    actor_meta = (
+        av_x, av_y, av_sz, character, mood or "explaining", pal["accent"], pal["accent_soft"], False, pose
+    )
+    if not skip_actor_overlay:
+      paste_character(img, *actor_meta)
 
   img.save(out_img)
+  return actor_meta
+
+
+def _vertical_safe_bottom_pad(H: int, is_vertical: bool) -> int:
+  """Reserve clean bottom margin for karaoke captions and TikTok/Reels platform HUD on tall vertical frames."""
+  if is_vertical and H >= 900:
+    return int(H * 0.21)
+  return max(54, min(72, int(H * 0.14)))
 
 
 @lru_cache(maxsize=16)
@@ -607,7 +669,7 @@ def _build_slide_chrome_cached(
   )
   draw.rectangle([(0, 0), (W, 8)], fill=(30, 41, 59))
   draw.rectangle([(0, 0), (int(W * (slide_idx / max(total_slides, 1))), 8)], fill=pal["accent"])
-  draw.rectangle([(0, H - 48), (W, H)], fill=(10, 16, 30))
+  draw.rectangle([(0, H - 54), (W, H)], fill=(10, 16, 30))
 
   t_font, b_font, m_font = get_fonts(
       title_size=34 if is_vertical else 35,
@@ -618,6 +680,7 @@ def _build_slide_chrome_cached(
   has_diagram = isinstance(diagram, dict) and bool(diagram.get("diagram_type"))
   has_visual_panel = has_img or has_diagram
   resolved_char = resolve_slide_character(character, mode_key, slide_idx)
+  is_custom_avatar = isinstance(resolved_char, str) and resolved_char.startswith(CUSTOM_AVATAR_PREFIX)
 
   mode_lbl = mode_cfg["badge_ar"] if ar else mode_cfg["badge_en"]
   badge_txt = (
@@ -627,11 +690,13 @@ def _build_slide_chrome_cached(
   )
   _, _, bw, bh, _, by0 = measure_text(draw, badge_txt, m_font, rtl=ar)
   pill_h = bh + 18
+  is_tall_social = is_vertical and H >= 900
   margin_x = 38 if is_vertical else 60
+  card_right_edge = (W - max(margin_x, int(W * 0.13))) if is_tall_social else (W - margin_x)
   if is_vertical:
     bx1 = (W - bw - 28) / 2
     bx2 = bx1 + bw + 28
-    badge_y = 26
+    badge_y = max(26, int(H * 0.068)) if is_tall_social else 26
   else:
     bx1 = margin_x if ar else W - margin_x - bw - 28
     bx2 = bx1 + bw + 28
@@ -640,30 +705,36 @@ def _build_slide_chrome_cached(
   draw.rounded_rectangle([(bx1, badge_y), (bx2, badge_y + pill_h)], radius=14, fill=pal["accent_soft"], outline=pal["accent"], width=1)
   draw_text_aligned(draw, (bx1 + bx2) / 2, badge_y + (pill_h - bh) / 2 - by0, badge_txt, m_font, pal["tip_text"], align="center", rtl=ar)
 
+  title_ink_bot = 0
   if is_vertical:
     ty = badge_y + pill_h + 20
     title_lines = wrap_text_by_width(draw, slide_title, t_font, W - margin_x * 2, rtl=ar)[:3]
     for t_line in title_lines:
+      _, _, _, th_l, _, ty0_l = measure_text(draw, t_line, t_font, rtl=ar)
       draw_text_aligned(draw, W / 2, ty, t_line, t_font, pal["accent"], align="center", rtl=ar)
-      ty += 44
+      title_ink_bot = max(title_ink_bot, int(ty + ty0_l + th_l))
+      ty += max(46, int(th_l + 16))
   else:
     title_max_w = W - (margin_x * 2 + bw + 44)
     title_lines = wrap_text_by_width(draw, slide_title, t_font, title_max_w, rtl=ar)[:2]
     ty = 26
     for t_line in title_lines:
+      _, _, _, th_l, _, ty0_l = measure_text(draw, t_line, t_font, rtl=ar)
       draw_text_aligned(draw, W - margin_x if ar else margin_x, ty, t_line, t_font, pal["accent"], align="right" if ar else "left", rtl=ar)
-      ty += 46
+      title_ink_bot = max(title_ink_bot, int(ty + ty0_l + th_l))
+      ty += max(48, int(th_l + 16))
 
-  div_y = ty + (20 if is_vertical else 12)
+  div_y = max(ty + 8, title_ink_bot + 14)
   if is_vertical:
     draw.line([(W // 2 - 110, div_y), (W // 2 + 110, div_y)], fill=pal["accent"], width=2)
   else:
     dx1 = W - margin_x - 220 if ar else margin_x
     draw.line([(dx1, div_y), (dx1 + 220, div_y)], fill=pal["accent"], width=2)
 
-  tip_block_h = (122 if is_vertical else 96) if has_tip else 0
-  card_bottom = H - 64 - tip_block_h - (14 if has_tip else 0)
-  base_top = max(div_y + 18, 134 if not is_vertical else div_y + 18)
+  tip_block_h = min(116 if is_vertical else 84, max(40, int(H * 0.18))) if has_tip else 0
+  base_top = min(max(div_y + 18, 134 if not is_vertical else div_y + 18), max(48, H - tip_block_h - 108))
+  safe_bottom_pad = _vertical_safe_bottom_pad(H, is_vertical)
+  card_bottom = max(base_top + 44, H - safe_bottom_pad - tip_block_h - (16 if has_tip else 0))
 
   show_char_stage = (
       (resolved_char != "none")
@@ -675,7 +746,7 @@ def _build_slide_chrome_cached(
   if is_vertical:
     card_top = base_top
     if has_visual_panel:
-      img_w, img_h = W - margin_x * 2, 250
+      img_w, img_h = card_right_edge - margin_x, 250
       try:
         if has_img:
           framed = prepare_framed_image(illus_path, img_w, img_h, pal["accent"])
@@ -689,14 +760,16 @@ def _build_slide_chrome_cached(
       except Exception:
         has_visual_panel = False
     if (not has_visual_panel) and show_char_stage:
-      actor_slot = (W // 2, card_top + 64, 126, ar)
-      card_top += 140
-    card_left, card_right = margin_x, W - margin_x
+      v_actor_sz = min(196, max(126, int(W * 0.20)))
+      actor_slot = (W // 2, card_top + v_actor_sz // 2 + 4, v_actor_sz, ar)
+      card_top += v_actor_sz + 18
+    card_left, card_right = margin_x, card_right_edge
   else:
     card_top = base_top
-    card_left, card_right = margin_x, W - margin_x
+    card_left, card_right = margin_x, card_right_edge
     if has_visual_panel:
-      img_w, img_h = 396, min(370, max(240, card_bottom - card_top - 8))
+      img_w = min(530, max(120, int(W * 0.43)))
+      img_h = min(430, max(96, card_bottom - card_top - 4))
       ix = margin_x if ar else (W - margin_x - img_w)
       iy = card_top + max(0, (card_bottom - card_top - img_h) // 2)
       try:
@@ -707,39 +780,50 @@ def _build_slide_chrome_cached(
           diag_im = render_diagram_image(diagram, img_w, img_h, pal, rtl=ar)
           img.paste(diag_im, (ix, iy), diag_im)
         if resolved_char != "none":
-          badge_cx = (ix + img_w - 28) if ar else (ix + 28)
-          actor_slot = (badge_cx, iy + img_h - 24, 108, not ar)
+          badge_cx = (ix + img_w - 32) if ar else (ix + 32)
+          actor_slot = (badge_cx, iy + img_h - 28, 124, not ar)
         if ar:
-          card_left = ix + img_w + 28
+          card_left = ix + img_w + 26
         else:
-          card_right = ix - 28
+          card_right = ix - 26
       except Exception:
         has_visual_panel = False
 
     if (not has_visual_panel) and show_char_stage:
-      stage_w = 224
+      stage_w = min(244, max(120, int(W * 0.25)))
       sx1 = margin_x if ar else (W - margin_x - stage_w)
       sx2 = sx1 + stage_w
       draw.rounded_rectangle([(sx1 + 4, card_top + 5), (sx2 + 4, card_bottom + 5)], radius=16, fill=(6, 10, 20))
       draw.rounded_rectangle([(sx1, card_top), (sx2, card_bottom)], radius=16, fill=pal["card_bg"], outline=pal["card_border"], width=2)
-      stage_cy = (card_top + card_bottom) // 2 - 18
-      actor_slot = ((sx1 + sx2) // 2, stage_cy, 174, not ar)
-      role_lbl = (CHAR_LABELS_AR if ar else CHAR_LABELS_EN).get(resolved_char, "")
-      if role_lbl:
-        draw.rounded_rectangle([(sx1 + 26, card_bottom - 56), (sx2 - 26, card_bottom - 16)], radius=12, fill=pal["accent_soft"], outline=pal["accent"], width=1)
-        draw_text_aligned(draw, (sx1 + sx2) / 2, card_bottom - 51, role_lbl, m_font, pal["tip_text"], align="center", rtl=ar)
+      stage_cy = (card_top + card_bottom) // 2 - min(18, max(4, (card_bottom - card_top) // 10))
+      actor_sz = min(192, max(64, card_bottom - card_top - 48))
+      actor_slot = ((sx1 + sx2) // 2, stage_cy, actor_sz, not ar)
+      if is_custom_avatar:
+        role_lbl = "المقدّم" if ar else "Presenter"
+      else:
+        role_lbl = (CHAR_LABELS_AR if ar else CHAR_LABELS_EN).get(resolved_char, "")
+      if role_lbl and (card_bottom - card_top) >= 90 and (sx2 - sx1) >= 60:
+        lbl_y1 = max(card_top + 8, card_bottom - 56)
+        lbl_y2 = max(lbl_y1 + 24, card_bottom - 16)
+        lbl_x1 = sx1 + min(26, max(8, (sx2 - sx1) // 6))
+        lbl_x2 = max(lbl_x1 + 20, sx2 - min(26, max(8, (sx2 - sx1) // 6)))
+        draw.rounded_rectangle([(lbl_x1, lbl_y1), (lbl_x2, lbl_y2)], radius=12, fill=pal["accent_soft"], outline=pal["accent"], width=1)
+        draw_text_aligned(draw, (sx1 + sx2) / 2, lbl_y1 + 5, role_lbl, m_font, pal["tip_text"], align="center", rtl=ar)
       if ar:
         card_left = sx2 + 24
       else:
         card_right = sx1 - 24
 
-  draw.rounded_rectangle([(card_left + 4, card_top + 5), (card_right + 4, card_bottom + 5)], radius=16, fill=(6, 10, 20))
-  draw.rounded_rectangle([(card_left, card_top), (card_right, card_bottom)], radius=16, fill=pal["card_bg"], outline=pal["card_border"], width=2)
-  stripe_x = (card_right - 6) if ar else (card_left + 2)
-  draw.rounded_rectangle([(stripe_x, card_top + 16), (stripe_x + 4, card_bottom - 16)], radius=2, fill=pal["accent"])
+  card_right = max(card_left + 80, card_right)
+  if norm_layout in ("comparison", "dialogue"):
+    draw.rounded_rectangle([(card_left + 4, card_top + 5), (card_right + 4, card_bottom + 5)], radius=16, fill=(6, 10, 20))
+    draw.rounded_rectangle([(card_left, card_top), (card_right, card_bottom)], radius=16, fill=pal["card_bg"], outline=pal["card_border"], width=2)
+    stripe_x = (card_right - 6) if ar else (card_left + 2)
+    draw.rounded_rectangle([(stripe_x, card_top + 16), (stripe_x + 4, max(card_top + 20, card_bottom - 16))], radius=2, fill=pal["accent"])
 
-  footer_txt = f"{lesson_title}   |   {slide_idx} من {total_slides}" if ar else f"{lesson_title}   |   {slide_idx} of {total_slides}"
-  draw_text_aligned(draw, (W / 2) if is_vertical else (W - margin_x if ar else margin_x), H - 36, footer_txt, m_font, (148, 163, 184), align="center" if is_vertical else ("right" if ar else "left"), rtl=ar)
+  if not is_tall_social:
+    footer_txt = f"{lesson_title}   |   {slide_idx} من {total_slides}" if ar else f"{lesson_title}   |   {slide_idx} of {total_slides}"
+    draw_text_aligned(draw, (W / 2) if is_vertical else (W - margin_x if ar else margin_x), H - 40, footer_txt, m_font, (148, 163, 184), align="center" if is_vertical else ("right" if ar else "left"), rtl=ar)
 
   return img, (card_left, card_top, card_right, card_bottom), resolved_char, actor_slot
 
@@ -766,6 +850,7 @@ def draw_content_slide(
     skip_actor_overlay=False,
     diagram=None,
     background_theme="auto",
+    shot_type="auto",
 ):
   """Render a complete slide (reusing cached chrome across bullet reveal frames)."""
   W, H = canvas_size
@@ -783,12 +868,19 @@ def draw_content_slide(
   if norm_layout == "comparison" and len(bullets) < 2:
     norm_layout = "cards"
 
-  if norm_layout == "cinema":
-    _draw_cinema_slide(
+  use_fullbleed = (
+      norm_layout == "cinema"
+      or (shot_type == "broll_fullscreen" and norm_layout not in ("comparison", "dialogue") and not isinstance(diagram, dict))
+  )
+  if use_fullbleed:
+    active_mood = _resolve_active_mood(mood, visible_bullets, show_tip, bool(pro_tip and str(pro_tip).strip()))
+    return _draw_cinema_slide(
         lesson_title, slide_title, bullets, illus_path, out_img, slide_idx, total_slides,
-        ar, pro_tip, lesson_num, visible_bullets, show_tip, W, H, pal, mode_cfg
+        ar, pro_tip, lesson_num, visible_bullets, show_tip, W, H, pal, mode_cfg,
+        character=resolve_slide_character(character, mode_key, slide_idx),
+        mood=active_mood,
+        skip_actor_overlay=skip_actor_overlay,
     )
-    return None
 
   bg_theme = resolve_background_theme(mode_key, slide_title, explicit_theme=background_theme)
   has_tip = bool(pro_tip and str(pro_tip).strip())
@@ -854,8 +946,12 @@ def draw_content_slide(
     )
 
   if has_tip and show_tip:
-    tip_top = card_bottom + 14
-    tip_bottom = H - 62
+    safe_bottom_pad = _vertical_safe_bottom_pad(H, is_vertical)
+    is_tall_social = is_vertical and H >= 900
+    tip_block_h = min(116 if is_vertical else 84, max(40, int(H * 0.18)))
+    tip_top = min(card_bottom + 10, max(card_top + 20, H - safe_bottom_pad - tip_block_h))
+    tip_bottom = min(H - safe_bottom_pad + 6 if is_tall_social else H - 62, tip_top + max(58, tip_block_h))
+    tip_bottom = max(tip_top + 30, tip_bottom)
     tip_ar = is_arabic(pro_tip) or ar
     draw.rounded_rectangle([(card_left, tip_top), (card_right, tip_bottom)], radius=12, fill=pal["tip_bg"], outline=pal["accent"], width=2)
     tip_prefix = mode_cfg["tip_ar"] if tip_ar else mode_cfg["tip_en"]
@@ -867,3 +963,41 @@ def draw_content_slide(
 
   img.save(out_img)
   return actor_overlay_meta
+
+
+def render_floating_badge_rgba(
+    text: str,
+    accent_rgb=(56, 189, 248),
+    bg_rgb=(16, 27, 52),
+    text_rgb=(248, 250, 252),
+    rtl: Optional[bool] = None,
+    width: int = 340,
+    height: int = 56,
+) -> Image.Image:
+  """Render a crisp transparent RGBA callout pill layer for animated keyframe compositing."""
+  w, h = max(120, int(width)), max(36, int(height))
+  im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+  draw = ImageDraw.Draw(im)
+  draw.rounded_rectangle([(2, 2), (w - 3, h - 3)], radius=16, fill=tuple(bg_rgb) + (235,), outline=tuple(accent_rgb) + (255,), width=2)
+  is_rtl = is_arabic(text) if rtl is None else bool(rtl)
+  _, _, m_font = get_fonts(24, 20, max(16, int(h * 0.36)))
+  draw_text_aligned(draw, w // 2, max(6, int(h * 0.24)), str(text or "").strip(), m_font, tuple(text_rgb) + (255,), align="center", rtl=is_rtl)
+  return im
+
+
+def render_watermark_rgba(
+    text: str,
+    accent_rgb=(56, 189, 248),
+    rtl: Optional[bool] = None,
+    width: int = 210,
+    height: int = 34,
+) -> Image.Image:
+  """Render a subtle semi-transparent channel watermark pill for corner overlay."""
+  w, h = max(96, int(width)), max(26, int(height))
+  im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+  draw = ImageDraw.Draw(im)
+  draw.rounded_rectangle([(1, 1), (w - 2, h - 2)], radius=h // 2, fill=(10, 15, 28, 155), outline=tuple(accent_rgb) + (165,), width=1)
+  is_rtl = is_arabic(text) if rtl is None else bool(rtl)
+  _, _, m_font = get_fonts(20, 16, max(13, int(h * 0.44)))
+  draw_text_aligned(draw, w // 2, max(4, int(h * 0.22)), str(text or "").strip()[:28], m_font, (241, 245, 249, 225), align="center", rtl=is_rtl)
+  return im

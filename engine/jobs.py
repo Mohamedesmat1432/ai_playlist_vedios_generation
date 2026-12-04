@@ -44,6 +44,8 @@ class JobManager:
     return os.path.join(lock_dir, ".worker.pid")
 
   def is_worker_alive(self) -> bool:
+    if hasattr(self.store, "count_active_workers") and self.store.count_active_workers(max_age_sec=20.0) > 0:
+      return True
     if not os.path.exists(self.pid_file):
       return False
     try:
@@ -111,6 +113,9 @@ class JobManager:
 
   def list_project_jobs(self, project_key: Optional[str] = None, limit: int = 20) -> List[Dict[str, Any]]:
     return self.store.list_jobs(project_key=project_key, limit=limit)
+
+  def get_active_project_job(self, project_key: str) -> Optional[Dict[str, Any]]:
+    return self.store.get_active_job_for_project(project_key)
 
   def cancel_job(self, job_id: str) -> None:
     self.store.request_cancel_job(job_id)

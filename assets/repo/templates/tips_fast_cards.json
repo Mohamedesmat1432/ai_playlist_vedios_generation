@@ -1,0 +1,13 @@
+{
+  "template_id": "tips_fast_cards",
+  "name_ar": "نصائح عملية سريعة (Action Cards)",
+  "name_en": "Fast Action Tips",
+  "mode_keys": ["tips"],
+  "theme_id": "emerald_lab",
+  "default_shot_sequence": ["split_screen", "diagram_focus", "wide_stage"],
+  "transition_style": "smooth",
+  "card_style": "glass",
+  "caption_style": "standard",
+  "fps_hint": 30,
+  "post_fx": ["lut", "vignette"]
+}
